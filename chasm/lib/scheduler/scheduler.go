@@ -844,6 +844,13 @@ func (s *Scheduler) Delete(
 	if s.WorkflowMigration != nil {
 		return nil, ErrMigrationPending
 	}
+	if s.GetVersioning() == schedulerpb.VERSIONING_STATE_ENABLED {
+		s.addVersion(ctx, &schedulerpb.ScheduleVersion{
+			Content: &schedulerpb.ScheduleVersion_CloseMarker{
+				CloseMarker: &schedulerpb.CloseMarker{Kind: schedulerpb.CLOSE_KIND_DELETE},
+			},
+		})
+	}
 	s.Closed = true
 	return &schedulerpb.DeleteScheduleResponse{
 		FrontendResponse: &workflowservice.DeleteScheduleResponse{},

@@ -2,6 +2,7 @@ package scheduler_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	enumspb "go.temporal.io/api/enums/v1"
@@ -279,6 +280,27 @@ func (e *schedulerTestEngine) requireVersions(t *testing.T, expected ...*schedul
 	}))
 }
 
+func (e *schedulerTestEngine) deleteSchedule() error {
+	_, err := scheduler.NewTestHandler(e.logger).DeleteSchedule(e.engineCtx, &schedulerpb.DeleteScheduleRequest{
+		NamespaceId: namespaceID,
+		FrontendRequest: &workflowservice.DeleteScheduleRequest{
+			Namespace:  namespace,
+			ScheduleId: scheduleID,
+		},
+	})
+	return err
+}
+
+func deleteMarker(number int64, createTime time.Time) *schedulerpb.ScheduleVersion {
+	return &schedulerpb.ScheduleVersion{
+		Version:    number,
+		CreateTime: timestamppb.New(createTime),
+		Content: &schedulerpb.ScheduleVersion_CloseMarker{
+			CloseMarker: &schedulerpb.CloseMarker{Kind: schedulerpb.CLOSE_KIND_DELETE},
+		},
+	}
+}
+
 func TestHandler_UpdateSchedule_RetryAddsOneVersion(t *testing.T) {
 	t.Parallel()
 	e := newSchedulerTestEngine(t, defaultSchedule())
@@ -290,4 +312,31 @@ func TestHandler_UpdateSchedule_RetryAddsOneVersion(t *testing.T) {
 	}
 	now := e.timeSource.Now()
 	e.requireVersions(t, configVersion(1, now, defaultSchedule()), configVersion(2, now, scheduleForVersions()))
+}
+
+func TestHandler_DeleteSchedule_AddsOneMarker(t *testing.T) {
+	t.Parallel()
+	e := newSchedulerTestEngine(t, defaultSchedule())
+	h := scheduler.NewTestHandler(e.logger)
+	_, err := h.UpdateSchedule(e.engineCtx, updateScheduleRequest(scheduleForVersions(), true))
+	require.NoError(t, err)
+
+	require.NoError(t, e.deleteSchedule())
+	require.ErrorIs(t, e.deleteSchedule(), scheduler.ErrClosed)
+	_, err = h.UpdateSchedule(e.engineCtx, updateScheduleRequest(defaultSchedule(), true))
+	require.ErrorIs(t, err, scheduler.ErrClosed)
+
+	now := e.timeSource.Now()
+	e.requireVersions(t,
+		configVersion(1, now, defaultSchedule()),
+		configVersion(2, now, scheduleForVersions()),
+		deleteMarker(3, now),
+	)
+}
+
+func TestHandler_DeleteSchedule_UnversionedAddsNoMarker(t *testing.T) {
+	t.Parallel()
+	e := newSchedulerTestEngine(t, defaultSchedule())
+	require.NoError(t, e.deleteSchedule())
+	e.requireVersions(t)
 }
