@@ -23,8 +23,10 @@ import (
 	"go.temporal.io/server/chasm/lib/scheduler/gen/schedulerpb/v1"
 	"go.temporal.io/server/common/metrics"
 	"go.temporal.io/server/common/metrics/metricstest"
+	"go.temporal.io/server/common/payload"
 	"go.temporal.io/server/common/testing/mockapi/workflowservicemock/v1"
 	"go.temporal.io/server/common/testing/testlogger"
+	"go.temporal.io/testx/protorequire"
 	"go.uber.org/mock/gomock"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
@@ -416,6 +418,97 @@ func TestExecuteTask_ForwardsVersioningOverride(t *testing.T) {
 				ExpectedActionCount:      1,
 			})
 		})
+	}
+}
+
+func TestExecuteTask_MarksRunWithVersion(t *testing.T) {
+	t.Parallel()
+	version, err := payload.Encode(int64(2))
+	require.NoError(t, err)
+
+	for number, policyName := range enumspb.ScheduleOverlapPolicy_name {
+		policy := enumspb.ScheduleOverlapPolicy(number)
+		if policy == enumspb.SCHEDULE_OVERLAP_POLICY_UNSPECIFIED {
+			continue
+		}
+		for _, manual := range []bool{false, true} {
+			for _, versioned := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/manual=%t/versioned=%t", policyName, manual, versioned), func(t *testing.T) {
+					t.Parallel()
+					env := newInvokerExecuteTestEnv(t)
+					env.updateSchedule(scheduleForVersions(), versioned)
+
+					expectedMemo := &commonpb.Memo{Fields: map[string]*commonpb.Payload{"user-memo": payload.EncodeString("value")}}
+					if versioned {
+						expectedMemo.Fields["TemporalScheduledByVersion"] = version
+					}
+					var request *workflowservice.StartWorkflowExecutionRequest
+					env.mockFrontendClient.EXPECT().
+						StartWorkflowExecution(gomock.Any(), gomock.Any()).
+						DoAndReturn(func(_ context.Context, got *workflowservice.StartWorkflowExecutionRequest, _ ...grpc.CallOption) (*workflowservice.StartWorkflowExecutionResponse, error) {
+							request = got
+							return &workflowservice.StartWorkflowExecutionResponse{RunId: "run-id"}, nil
+						})
+
+					expectedRunning := 1
+					if policy == enumspb.SCHEDULE_OVERLAP_POLICY_ALLOW_ALL {
+						expectedRunning = 0
+					}
+					startTime := timestamppb.New(env.TimeSource.Now())
+					runExecuteTestCase(t, env, &executeTestCase{
+						InitialBufferedStarts: []*schedulespb.BufferedStart{{
+							NominalTime: startTime, ActualTime: startTime, DesiredTime: startTime,
+							RequestId: "request-id", OverlapPolicy: policy, Manual: manual, Attempt: 1,
+						}},
+						ExpectedBufferedStarts:   expectedRunning,
+						ExpectedRunningWorkflows: expectedRunning,
+						ExpectedActionCount:      1,
+					})
+					protorequire.ProtoEqual(t, expectedMemo, request.GetMemo())
+					protorequire.ProtoEqual(t, scheduleForVersions(), env.Scheduler.GetSchedule())
+				})
+			}
+		}
+	}
+}
+
+func TestExecuteTask_RetryAfterConfigChangeCarriesNewVersion(t *testing.T) {
+	t.Parallel()
+	env := newInvokerExecuteTestEnv(t)
+	env.updateSchedule(scheduleWithInput(defaultInterval, 1), true)
+
+	var requests []*workflowservice.StartWorkflowExecutionRequest
+	env.mockFrontendClient.EXPECT().
+		StartWorkflowExecution(gomock.Any(), gomock.Any()).
+		Times(2).
+		DoAndReturn(func(_ context.Context, request *workflowservice.StartWorkflowExecutionRequest, _ ...grpc.CallOption) (*workflowservice.StartWorkflowExecutionResponse, error) {
+			requests = append(requests, request)
+			if len(requests) == 1 {
+				return nil, serviceerror.NewDeadlineExceeded("deadline exceeded")
+			}
+			return &workflowservice.StartWorkflowExecutionResponse{RunId: "run-id"}, nil
+		})
+	startTime := timestamppb.New(env.TimeSource.Now())
+	runExecuteTestCase(t, env, &executeTestCase{
+		InitialBufferedStarts: []*schedulespb.BufferedStart{{
+			NominalTime: startTime, ActualTime: startTime, DesiredTime: startTime,
+			RequestId: "request-id", OverlapPolicy: enumspb.SCHEDULE_OVERLAP_POLICY_ALLOW_ALL, Attempt: 1,
+		}},
+		ExpectedBufferedStarts: 1,
+	})
+
+	env.updateSchedule(scheduleWithInput(defaultInterval, 2), false)
+	invoker := env.Scheduler.Invoker.Get(env.MutableContext())
+	env.TimeSource.Update(invoker.GetBufferedStarts()[0].GetBackoffTime().AsTime().Add(time.Second))
+	invoker.LastProcessedTime = timestamppb.New(env.TimeSource.Now())
+	require.False(t, executeTaskOnce(t, env, invoker))
+
+	require.Len(t, requests, 2)
+	for i, request := range requests {
+		var version int64
+		require.NoError(t, payload.Decode(request.GetMemo().GetFields()["TemporalScheduledByVersion"], &version))
+		require.Equal(t, int64(i+2), version)
+		protorequire.ProtoEqual(t, scheduleWithInput(defaultInterval, i+1).GetAction().GetStartWorkflow().GetInput(), request.GetInput())
 	}
 }
 

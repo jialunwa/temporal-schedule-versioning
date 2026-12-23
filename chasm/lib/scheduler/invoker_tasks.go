@@ -22,6 +22,7 @@ import (
 	"go.temporal.io/server/common/log"
 	"go.temporal.io/server/common/log/tag"
 	"go.temporal.io/server/common/metrics"
+	"go.temporal.io/server/common/payload"
 	"go.temporal.io/server/common/resource"
 	"go.temporal.io/server/common/util"
 	queueerrors "go.temporal.io/server/service/history/queues/errors"
@@ -748,6 +749,17 @@ func (h *InvokerExecuteTaskHandler) startWorkflow(
 	}
 	if h.config.Tweakables(scheduler.Namespace).EnableVersioningOverride {
 		request.VersioningOverride = requestSpec.VersioningOverride
+	}
+
+	if scheduler.GetVersioning() == schedulerpb.VERSIONING_STATE_ENABLED {
+		version, err := payload.Encode(scheduler.GetCurrentVersion())
+		if err != nil {
+			return err
+		}
+		request.Memo = &commonpb.Memo{Fields: payload.MergeMapOfPayload(
+			requestSpec.GetMemo().GetFields(),
+			map[string]*commonpb.Payload{"TemporalScheduledByVersion": version},
+		)}
 	}
 
 	result, err := h.frontendClient.StartWorkflowExecution(ctx, request)
