@@ -45,7 +45,7 @@ func (i *Invoker) RunningWorkflowID(requestID string) string {
 	return i.runningWorkflowID(requestID)
 }
 
-func ContextWithTweakables(ctx chasm.Context, tweakables Tweakables) chasm.Context {
+func ContextWithTweakables[C chasm.Context](ctx C, tweakables Tweakables) C {
 	config := Config{
 		Tweakables: func(string) Tweakables { return tweakables },
 	}

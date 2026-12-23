@@ -2,26 +2,34 @@ package scheduler_test
 
 import (
 	"context"
+	"maps"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	commonpb "go.temporal.io/api/common/v1"
 	schedulepb "go.temporal.io/api/schedule/v1"
+	taskqueuepb "go.temporal.io/api/taskqueue/v1"
 	workflowpb "go.temporal.io/api/workflow/v1"
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/server/chasm"
 	"go.temporal.io/server/chasm/chasmtest"
 	"go.temporal.io/server/chasm/lib/scheduler"
 	"go.temporal.io/server/chasm/lib/scheduler/gen/schedulerpb/v1"
+	"go.temporal.io/server/common"
 	"go.temporal.io/server/common/backoff"
 	"go.temporal.io/server/common/clock"
 	"go.temporal.io/server/common/log"
 	"go.temporal.io/server/common/metrics"
+	"go.temporal.io/server/common/payload"
+	"go.temporal.io/server/common/payloads"
 	"go.temporal.io/server/common/testing/testlogger"
 	"go.temporal.io/server/service/history/tasks"
 	legacyscheduler "go.temporal.io/server/service/worker/scheduler"
+	"go.temporal.io/testx/protorequire"
 	"go.uber.org/mock/gomock"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -68,6 +76,60 @@ func defaultSchedule() *schedulepb.Schedule {
 			RemainingActions: 0,
 		},
 	}
+}
+
+// Its calendar comments and partly filled retry policy differ from what
+// DescribeSchedule and the SDKs send back, without changing behavior.
+func scheduleForVersions() *schedulepb.Schedule {
+	schedule := defaultSchedule()
+	schedule.Spec.StructuredCalendar = []*schedulepb.StructuredCalendarSpec{
+		{Hour: []*schedulepb.Range{{Start: 3}}, Comment: "nightly"},
+		{Hour: []*schedulepb.Range{{Start: 5}}, Comment: "morning"},
+	}
+	schedule.Spec.ExcludeStructuredCalendar = []*schedulepb.StructuredCalendarSpec{
+		{DayOfWeek: []*schedulepb.Range{{Start: 6}}, Comment: "no Saturdays"},
+	}
+	schedule.Spec.EndTime = timestamppb.New(time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC))
+	start := schedule.GetAction().GetStartWorkflow()
+	start.TaskQueue = &taskqueuepb.TaskQueue{Name: "task-queue"}
+	start.Input = payloads.EncodeString("input")
+	start.RetryPolicy = &commonpb.RetryPolicy{MaximumAttempts: 3}
+	start.Memo = &commonpb.Memo{Fields: map[string]*commonpb.Payload{"user-memo": payload.EncodeString("value")}}
+	return schedule
+}
+
+func updateScheduleRequest(schedule *schedulepb.Schedule, enableVersioning bool) *schedulerpb.UpdateScheduleRequest {
+	return &schedulerpb.UpdateScheduleRequest{
+		NamespaceId: namespaceID,
+		FrontendRequest: &workflowservice.UpdateScheduleRequest{
+			Namespace:  namespace,
+			ScheduleId: scheduleID,
+			Schedule:   common.CloneProto(schedule),
+		},
+		EnableVersioning: enableVersioning,
+	}
+}
+
+func configVersion(number int64, createTime time.Time, schedule *schedulepb.Schedule) *schedulerpb.ScheduleVersion {
+	config := common.CloneProto(schedule)
+	config.State = nil
+	return &schedulerpb.ScheduleVersion{
+		Version:    number,
+		CreateTime: timestamppb.New(createTime),
+		Content:    &schedulerpb.ScheduleVersion_Config{Config: config},
+	}
+}
+
+func versionNumbers(sched *scheduler.Scheduler) []int64 {
+	return slices.Sorted(maps.Keys(sched.Versions))
+}
+
+func storedVersions(sched *scheduler.Scheduler, ctx chasm.Context) []*schedulerpb.ScheduleVersion {
+	var versions []*schedulerpb.ScheduleVersion
+	for _, number := range versionNumbers(sched) {
+		versions = append(versions, sched.Versions[number].Get(ctx).ScheduleVersion)
+	}
+	return versions
 }
 
 func defaultConfig() *scheduler.Config {
@@ -433,6 +495,33 @@ func (e *testEnv) AllowStuck(reason string) {
 		e.t.Fatal("AllowStuck requires a reason explaining why this test tolerates a stuck scheduler")
 	}
 	e.allowStuckReason = reason
+}
+
+func (e *testEnv) updateSchedule(schedule *schedulepb.Schedule, enableVersioning bool) {
+	e.t.Helper()
+	_, err := e.Scheduler.Update(e.MutableContext(), updateScheduleRequest(schedule, enableVersioning))
+	require.NoError(e.t, err)
+	require.NoError(e.t, e.CloseTransaction())
+}
+
+func (e *testEnv) requireConfigVersions(configs ...*schedulepb.Schedule) {
+	e.t.Helper()
+	var expected []*schedulerpb.ScheduleVersion
+	for i, config := range configs {
+		expected = append(expected, configVersion(int64(i+1), e.TimeSource.Now(), config))
+	}
+	protorequire.ProtoSliceEqual(e.t, expected, storedVersions(e.Scheduler, e.ReadContext()))
+	require.Equal(e.t, int64(len(configs)), e.Scheduler.GetCurrentVersion())
+}
+
+func (e *testEnv) versionNodeTransitions() map[string]int64 {
+	transitions := make(map[string]int64)
+	for path, node := range e.Node.Snapshot(nil).Nodes {
+		if strings.HasPrefix(path, "Versions") {
+			transitions[path] = node.GetMetadata().GetLastUpdateVersionedTransition().GetTransitionCount()
+		}
+	}
+	return transitions
 }
 
 func (e *testEnv) HasTask(task any, visibilityTime time.Time) bool {

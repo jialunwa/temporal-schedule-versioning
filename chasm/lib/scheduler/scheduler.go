@@ -287,6 +287,11 @@ func CreateScheduler(
 	}
 	visibility.MergeCustomMemo(ctx, req.FrontendRequest.GetMemo().GetFields())
 
+	if req.GetEnableVersioning() {
+		sched.Versioning = schedulerpb.VERSIONING_STATE_ENABLED
+		sched.addConfigVersion(ctx, sched.GetSchedule())
+	}
+
 	return sched, nil
 }
 
@@ -741,13 +746,7 @@ func (s *Scheduler) Describe(
 
 	// Describe must not mutate the cached component: default on a clone, not s.Schedule.
 	schedule := common.CloneProto(s.Schedule)
-	if schedule.GetPolicies().GetOverlapPolicy() == enumspb.SCHEDULE_OVERLAP_POLICY_UNSPECIFIED {
-		schedule.Policies.OverlapPolicy = s.overlapPolicy()
-	}
-	schedule.Policies.CatchupWindow = durationpb.New(
-		catchupWindow(s, tweakablesFromContext(ctx)),
-	)
-	scheduler.CleanSpec(schedule.GetSpec())
+	fillConfigDefaults(schedule, tweakablesFromContext(ctx))
 
 	generator := s.Generator.Get(ctx)
 	futureActionTimes := generator.GetFutureActionTimes()
@@ -927,8 +926,10 @@ func (s *Scheduler) Update(
 		visibility.ReplaceCustomMemo(ctx, req.FrontendRequest.GetMemo().GetFields())
 	}
 
+	previous := s.GetSchedule()
 	s.Schedule = req.FrontendRequest.Schedule
 	s.setNullableFields()
+	s.recordConfigChange(ctx, previous, req.GetEnableVersioning())
 
 	s.Info.UpdateTime = timestamppb.New(ctx.Now(s))
 	s.updateConflictToken()
@@ -940,6 +941,56 @@ func (s *Scheduler) Update(
 	return &schedulerpb.UpdateScheduleResponse{
 		FrontendResponse: &workflowservice.UpdateScheduleResponse{},
 	}, nil
+}
+
+func (s *Scheduler) recordConfigChange(ctx chasm.MutableContext, previous *schedulepb.Schedule, enable bool) {
+	if s.GetVersioning() != schedulerpb.VERSIONING_STATE_ENABLED {
+		if !enable {
+			return
+		}
+		s.Versioning = schedulerpb.VERSIONING_STATE_ENABLED
+		s.addConfigVersion(ctx, previous)
+	}
+	if !sameConfig(previous, s.GetSchedule(), tweakablesFromContext(ctx)) {
+		s.addConfigVersion(ctx, s.GetSchedule())
+	}
+}
+
+func (s *Scheduler) addConfigVersion(ctx chasm.MutableContext, schedule *schedulepb.Schedule) {
+	config := common.CloneProto(schedule)
+	config.State = nil
+	s.addVersion(ctx, &schedulerpb.ScheduleVersion{
+		Content: &schedulerpb.ScheduleVersion_Config{Config: config},
+	})
+}
+
+func (s *Scheduler) addVersion(ctx chasm.MutableContext, version *schedulerpb.ScheduleVersion) {
+	s.CurrentVersion++
+	version.Version = s.GetCurrentVersion()
+	version.CreateTime = timestamppb.New(ctx.Now(s))
+	s.Versions[s.GetCurrentVersion()] = chasm.NewComponentField(ctx, &Version{ScheduleVersion: version})
+	s.trimPastVersions(ctx)
+}
+
+func (s *Scheduler) trimPastVersions(ctx chasm.MutableContext) {
+	tweakables := tweakablesFromContext(ctx)
+	var count, size int
+	var keptConfig bool
+	for number := s.GetCurrentVersion() - 1; ; number-- {
+		field, ok := s.Versions[number]
+		if !ok {
+			return
+		}
+		past := field.Get(readOnlyContext{ctx})
+		count++
+		size += proto.Size(past.ScheduleVersion)
+		// The newest past config always stays, so a delete never loses the config it deleted.
+		if keptConfig && (count > tweakables.MaxPastVersions || size > tweakables.MaxPastVersionsBytes) {
+			delete(s.Versions, number)
+			continue
+		}
+		keptConfig = keptConfig || past.GetConfig() != nil
+	}
 }
 
 // Patch applies a patch to the schedule for PatchSchedule requests.

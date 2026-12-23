@@ -13,6 +13,7 @@ import (
 	schedulerpb "go.temporal.io/server/chasm/lib/scheduler/gen/schedulerpb/v1"
 	"go.temporal.io/server/common/log"
 	legacyscheduler "go.temporal.io/server/service/worker/scheduler"
+	"go.temporal.io/testx/protorequire"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -268,4 +269,25 @@ func TestHandler_UpdateSchedule_DedupsRequestID(t *testing.T) {
 	require.NoError(t, update("update-1"))
 
 	require.ErrorIs(t, update("update-2"), scheduler.ErrConflictTokenMismatch)
+}
+
+func (e *schedulerTestEngine) requireVersions(t *testing.T, expected ...*schedulerpb.ScheduleVersion) {
+	t.Helper()
+	require.NoError(t, e.readScheduler(func(s *scheduler.Scheduler, ctx chasm.Context) error {
+		protorequire.ProtoSliceEqual(t, expected, storedVersions(s, ctx))
+		return nil
+	}))
+}
+
+func TestHandler_UpdateSchedule_RetryAddsOneVersion(t *testing.T) {
+	t.Parallel()
+	e := newSchedulerTestEngine(t, defaultSchedule())
+	req := updateScheduleRequest(scheduleForVersions(), true)
+	req.FrontendRequest.RequestId = "update-request"
+	for range 2 {
+		_, err := scheduler.NewTestHandler(e.logger).UpdateSchedule(e.engineCtx, req)
+		require.NoError(t, err)
+	}
+	now := e.timeSource.Now()
+	e.requireVersions(t, configVersion(1, now, defaultSchedule()), configVersion(2, now, scheduleForVersions()))
 }

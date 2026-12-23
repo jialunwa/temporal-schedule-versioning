@@ -5,6 +5,7 @@ import (
 	"time"
 
 	enumspb "go.temporal.io/api/enums/v1"
+	schedulepb "go.temporal.io/api/schedule/v1"
 	schedulespb "go.temporal.io/server/api/schedule/v1"
 	schedulerinternal "go.temporal.io/server/chasm/lib/scheduler/internal"
 	"go.temporal.io/server/common/log"
@@ -113,7 +114,7 @@ func (s *SpecProcessorImpl) ProcessTimeRange(
 		}, nil
 	}
 
-	catchupWindow := catchupWindow(scheduler, tweakables)
+	catchupWindow := catchupWindow(scheduler.GetSchedule(), tweakables)
 
 	// Preserve the high water mark until an action is processed. NextTime searches
 	// nominal times, so advancing to end could skip an action whose nominal time
@@ -243,8 +244,8 @@ func (s *SpecProcessorImpl) checkNextScheduleResult(
 	return time.Time{}, err
 }
 
-func catchupWindow(s *Scheduler, tweakables Tweakables) time.Duration {
-	cw := s.Schedule.GetPolicies().GetCatchupWindow()
+func catchupWindow(schedule *schedulepb.Schedule, tweakables Tweakables) time.Duration {
+	cw := schedule.GetPolicies().GetCatchupWindow()
 	// Only a positive value below the minimum is clamped up
 	if cw == nil || cw.AsDuration() <= 0 {
 		return tweakables.DefaultCatchupWindow

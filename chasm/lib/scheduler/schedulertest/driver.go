@@ -656,6 +656,32 @@ func (d *Driver) Patch(patch *schedulepb.SchedulePatch) error {
 	return err
 }
 
+// Update replaces the schedule and opts it into versioning.
+func (d *Driver) Update(schedule *schedulepb.Schedule) error {
+	d.T.Helper()
+	engineCtx := chasm.NewEngineContext(context.Background(), d.Engine)
+	_, err := d.Engine.UpdateComponent(engineCtx, d.ref, func(mctx chasm.MutableContext, c chasm.Component) error {
+		s, ok := c.(*scheduler.Scheduler)
+		if !ok {
+			return fmt.Errorf("root component is %T, want *scheduler.Scheduler", c)
+		}
+		_, uerr := s.Update(mctx, &schedulerpb.UpdateScheduleRequest{
+			NamespaceId: NamespaceID,
+			FrontendRequest: &workflowservice.UpdateScheduleRequest{
+				Namespace:  Namespace,
+				ScheduleId: ScheduleID,
+				Schedule:   schedule,
+			},
+			EnableVersioning: true,
+		})
+		return uerr
+	})
+	if err == nil && d.AfterStep != nil {
+		d.AfterStep(d)
+	}
+	return err
+}
+
 // Pause pauses the schedule via Patch.
 func (d *Driver) Pause() error {
 	return d.Patch(&schedulepb.SchedulePatch{Pause: "paused by driver"})

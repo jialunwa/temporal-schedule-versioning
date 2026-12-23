@@ -1,13 +1,18 @@
 package schedulertest_test
 
 import (
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
 	enumspb "go.temporal.io/api/enums/v1"
 	schedulepb "go.temporal.io/api/schedule/v1"
+	"go.temporal.io/server/chasm"
 	"go.temporal.io/server/chasm/lib/scheduler"
 	"go.temporal.io/server/chasm/lib/scheduler/schedulertest"
+	"go.temporal.io/server/common"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	"pgregory.net/rapid"
@@ -20,18 +25,25 @@ func TestSchedulerProperties(t *testing.T) {
 		// A small IdleTime lets fire-time gaps cross the idle window; the 7d default never does.
 		idle := rapid.SampledFrom([]time.Duration{10 * time.Minute, time.Hour, 2 * time.Hour}).Draw(rt, "idleTime")
 		sched := drawSchedule(rt, start, idle)
+		maxPastVersions := rapid.IntRange(1, 10).Draw(rt, "maxPastVersions")
 
 		d := schedulertest.NewDriver(t,
 			schedulertest.WithStartTime(start),
 			schedulertest.WithSchedule(sched),
 			schedulertest.WithConfig(configWith(func(tw *scheduler.Tweakables) {
 				tw.IdleTime = idle
+				tw.MaxPastVersions = maxPastVersions
 			})),
 			// Past an idle window of lag, V1 and V2 both close with the start still buffered.
 			schedulertest.WithMaxSideEffectLag(idle/2),
 			schedulertest.WithMaxRunDuration(idle/2),
 		)
-		hook := checkInvariantsIgnoringKnownBugs(rt)
+		checkInvariants := checkInvariantsIgnoringKnownBugs(rt)
+		checkVersions := checkVersionInvariants(rt, maxPastVersions)
+		hook := func(d *schedulertest.Driver) {
+			checkInvariants(d)
+			checkVersions(d)
+		}
 		d.AfterStep = hook
 
 		hook(d)
@@ -41,7 +53,7 @@ func TestSchedulerProperties(t *testing.T) {
 			// Bias toward stepping; pure steps let InvokerExecuteTask lag behind generator and idle tasks.
 			op := rapid.SampledFrom([]string{
 				"step", "step", "pure", "pure", "sideEffect", "complete",
-				"pause", "unpause", "trigger",
+				"pause", "unpause", "trigger", "update",
 			}).Draw(rt, "op")
 
 			switch op {
@@ -59,6 +71,8 @@ func TestSchedulerProperties(t *testing.T) {
 				_ = d.Unpause()
 			case "trigger":
 				_ = d.TriggerImmediately()
+			case "update":
+				_ = d.Update(drawSchedule(rt, d.Now(), idle))
 			default:
 				rt.Fatalf("unhandled op %q", op)
 			}
@@ -112,6 +126,36 @@ func drawSchedule(rt *rapid.T, start time.Time, idle time.Duration) *schedulepb.
 	}
 
 	return s
+}
+
+func checkVersionInvariants(rt *rapid.T, maxPastVersions int) func(*schedulertest.Driver) {
+	var previous int64
+	return func(d *schedulertest.Driver) {
+		rt.Helper()
+		d.ReadScheduler(func(s *scheduler.Scheduler, ctx chasm.Context) {
+			current := s.GetCurrentVersion()
+			if current < previous {
+				rt.Fatalf("version went down from %d to %d", previous, current)
+			}
+			previous = current
+
+			var expected []int64
+			for number := max(1, current-int64(maxPastVersions)); number <= current; number++ {
+				expected = append(expected, number)
+			}
+			if stored := slices.Sorted(maps.Keys(s.Versions)); !slices.Equal(expected, stored) {
+				rt.Fatalf("stored versions %v, want %v", stored, expected)
+			}
+			if current == 0 {
+				return
+			}
+			live := common.CloneProto(s.GetSchedule())
+			live.State = nil
+			if newest := s.Versions[current].Get(ctx).GetConfig(); !proto.Equal(live, newest) {
+				rt.Fatalf("version %d is %v, but the live config is %v", current, newest, live)
+			}
+		})
+	}
 }
 
 // Ignores TestLedger_DeferredStartsStrandedByPausedCompletion; delete once that bug is fixed.

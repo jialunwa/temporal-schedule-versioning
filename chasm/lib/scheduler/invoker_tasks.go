@@ -662,7 +662,7 @@ func (h *InvokerProcessBufferTaskHandler) startWorkflowDeadline(
 	// Set request deadline based on the schedule's catchup window, which is the
 	// latest time that it's acceptable to start this workflow.
 	tweakables := h.config.Tweakables(scheduler.Namespace)
-	timeout = catchupWindow(scheduler, tweakables)
+	timeout = catchupWindow(scheduler.GetSchedule(), tweakables)
 
 	timeout = max(timeout, startWorkflowMinDeadline)
 
