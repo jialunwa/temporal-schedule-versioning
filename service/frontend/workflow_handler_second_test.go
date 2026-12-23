@@ -84,6 +84,35 @@ func TestCHASMSchedulerRoutingAndCreationGates(t *testing.T) {
 	}
 }
 
+func TestScheduleVersioningRequested(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		header   string
+		allowed  []string
+		expected bool
+	}{
+		{name: "requested and allowed", header: "schedule-versioning", allowed: []string{"schedule-versioning"}, expected: true},
+		{name: "requested with another experiment", header: "chasm-scheduler,schedule-versioning", allowed: []string{"schedule-versioning"}, expected: true},
+		{name: "every experiment requested", header: "*", allowed: []string{"schedule-versioning"}, expected: true},
+		{name: "requested but not allowed", header: "schedule-versioning", allowed: []string{"chasm-scheduler"}},
+		{name: "allowed but not requested", header: "chasm-scheduler", allowed: []string{"schedule-versioning"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			config := NewConfig(dc.NewNoopCollection(), 1)
+			config.AllowedExperiments = dc.GetTypedPropertyFnFilteredByNamespace(tc.allowed)
+			wh := &WorkflowHandler{config: config}
+			ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs(headers.ExperimentHeaderName, tc.header))
+
+			require.Equal(t, tc.expected, wh.scheduleVersioningRequested(ctx, "test-namespace"))
+		})
+	}
+}
+
 func TestCHASMSchedulerCreationEnabledByDefault(t *testing.T) {
 	t.Parallel()
 

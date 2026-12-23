@@ -3697,8 +3697,9 @@ func (wh *WorkflowHandler) createScheduleCHASM(
 
 	// Phase 2: Write real CHASM scheduler.
 	res, err := wh.schedulerClient.CreateSchedule(ctx, &schedulerpb.CreateScheduleRequest{
-		NamespaceId:     namespaceID.String(),
-		FrontendRequest: request,
+		NamespaceId:      namespaceID.String(),
+		FrontendRequest:  request,
+		EnableVersioning: wh.scheduleVersioningRequested(ctx, request.GetNamespace()),
 	})
 	if err != nil {
 		// The CHASM handler returns NotFound when the key is occupied by a
@@ -4037,6 +4038,11 @@ func (wh *WorkflowHandler) chasmSchedulerEnabled(ctx context.Context, namespaceN
 	}
 	return wh.config.EnableCHASMSchedulerCreation(namespaceName) ||
 		wh.config.EnableCHASMSchedulerRouting(namespaceName)
+}
+
+func (wh *WorkflowHandler) scheduleVersioningRequested(ctx context.Context, namespaceName string) bool {
+	return headers.IsExperimentRequested(ctx, ScheduleVersioningExperiment) &&
+		wh.config.IsExperimentAllowed(ScheduleVersioningExperiment, namespaceName)
 }
 
 func (wh *WorkflowHandler) scheduleSentinelsEnabled(namespaceName string) bool {
@@ -4860,8 +4866,9 @@ func (wh *WorkflowHandler) updateScheduleCHASM(
 	}
 
 	res, err := wh.schedulerClient.UpdateSchedule(ctx, &schedulerpb.UpdateScheduleRequest{
-		FrontendRequest: request,
-		NamespaceId:     namespaceID.String(),
+		FrontendRequest:  request,
+		NamespaceId:      namespaceID.String(),
+		EnableVersioning: wh.scheduleVersioningRequested(ctx, request.GetNamespace()),
 	})
 	if err != nil {
 		return nil, err
