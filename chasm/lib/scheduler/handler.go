@@ -9,6 +9,7 @@ import (
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/server/chasm"
 	"go.temporal.io/server/chasm/lib/scheduler/gen/schedulerpb/v1"
+	"go.temporal.io/server/common"
 	"go.temporal.io/server/common/log"
 	"go.temporal.io/server/common/log/tag"
 	legacyscheduler "go.temporal.io/server/service/worker/scheduler"
@@ -44,6 +45,33 @@ func isSchedulerSentinel(ctx context.Context, namespaceID, scheduleID string) (b
 	)
 }
 
+func closedRunVersions(ctx context.Context, namespaceID, scheduleID string) ([]*schedulerpb.ScheduleVersion, error) {
+	versions, err := chasm.ReadComponent(
+		ctx,
+		chasm.NewComponentRef[*Scheduler](
+			chasm.ExecutionKey{
+				NamespaceID: namespaceID,
+				BusinessID:  scheduleID,
+			},
+		),
+		func(s *Scheduler, ctx chasm.Context, _ *struct{}) ([]*schedulerpb.ScheduleVersion, error) {
+			if !s.GetClosed() {
+				return nil, nil
+			}
+			versions := make([]*schedulerpb.ScheduleVersion, 0, len(s.Versions))
+			for _, version := range s.Versions {
+				versions = append(versions, common.CloneProto(version.Get(ctx).ScheduleVersion))
+			}
+			return versions, nil
+		},
+		(*struct{})(nil),
+	)
+	if _, ok := errors.AsType[*serviceerror.NotFound](err); ok {
+		return nil, nil
+	}
+	return versions, err
+}
+
 // closeOwnSentinel closes the sentinel at runID so the caller can retry its
 // create. The caller must have verified the sentinel was written by a V1-path
 // attempt of the same CreateSchedule request; that attempt can't finish, since
@@ -74,6 +102,13 @@ func closeOwnSentinel(ctx context.Context, namespaceID, scheduleID, runID string
 func (h *handler) CreateSchedule(ctx context.Context, req *schedulerpb.CreateScheduleRequest) (resp *schedulerpb.CreateScheduleResponse, err error) {
 	defer log.CapturePanic(h.logger, &err)
 
+	var history []*schedulerpb.ScheduleVersion
+	if req.GetEnableVersioning() {
+		if history, err = closedRunVersions(ctx, req.GetNamespaceId(), req.GetFrontendRequest().GetScheduleId()); err != nil {
+			return nil, err
+		}
+	}
+
 	requestID := req.FrontendRequest.RequestId
 	start := func() error {
 		_, err := chasm.StartExecution(
@@ -82,7 +117,9 @@ func (h *handler) CreateSchedule(ctx context.Context, req *schedulerpb.CreateSch
 				NamespaceID: req.NamespaceId,
 				BusinessID:  req.FrontendRequest.ScheduleId,
 			},
-			CreateScheduler,
+			func(ctx chasm.MutableContext, req *schedulerpb.CreateScheduleRequest) (*Scheduler, error) {
+				return createSchedulerWithHistory(ctx, req, history)
+			},
 			req,
 			chasm.WithRequestID(requestID),
 		)

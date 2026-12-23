@@ -291,6 +291,20 @@ func (e *schedulerTestEngine) deleteSchedule() error {
 	return err
 }
 
+func (e *schedulerTestEngine) createSchedule(requestID string, schedule *schedulepb.Schedule, enableVersioning bool) error {
+	_, err := scheduler.NewTestHandler(e.logger).CreateSchedule(e.engineCtx, &schedulerpb.CreateScheduleRequest{
+		NamespaceId: namespaceID,
+		FrontendRequest: &workflowservice.CreateScheduleRequest{
+			Namespace:  namespace,
+			ScheduleId: scheduleID,
+			Schedule:   schedule,
+			RequestId:  requestID,
+		},
+		EnableVersioning: enableVersioning,
+	})
+	return err
+}
+
 func deleteMarker(number int64, createTime time.Time) *schedulerpb.ScheduleVersion {
 	return &schedulerpb.ScheduleVersion{
 		Version:    number,
@@ -339,4 +353,100 @@ func TestHandler_DeleteSchedule_UnversionedAddsNoMarker(t *testing.T) {
 	e := newSchedulerTestEngine(t, defaultSchedule())
 	require.NoError(t, e.deleteSchedule())
 	e.requireVersions(t)
+}
+
+func TestHandler_CreateSchedule_ContinuesVersions(t *testing.T) {
+	t.Parallel()
+	optInWithUpdates := func(updates int) func(*testing.T, *schedulerTestEngine) {
+		return func(t *testing.T, e *schedulerTestEngine) {
+			for i := range updates {
+				_, err := scheduler.NewTestHandler(e.logger).UpdateSchedule(e.engineCtx,
+					updateScheduleRequest(scheduleWithInput(time.Hour+time.Duration(i)*time.Minute, 1), true))
+				require.NoError(t, err)
+			}
+		}
+	}
+	deleteSchedule := func(t *testing.T, e *schedulerTestEngine) {
+		require.NoError(t, e.deleteSchedule())
+	}
+	closeWhenIdle := func(t *testing.T, e *schedulerTestEngine) {
+		require.NoError(t, e.updateScheduler(func(s *scheduler.Scheduler, ctx chasm.MutableContext) error {
+			return newIdleHandler(time.Minute).Execute(ctx, s, chasm.TaskAttributes{}, &schedulerpb.SchedulerIdleTask{})
+		}))
+	}
+
+	tests := []struct {
+		name             string
+		before           []func(*testing.T, *schedulerTestEngine)
+		enableVersioning bool
+		expected         []int64
+	}{
+		{
+			name:             "after a delete",
+			before:           []func(*testing.T, *schedulerTestEngine){optInWithUpdates(1), deleteSchedule},
+			enableVersioning: true,
+			expected:         []int64{1, 2, 3, 4},
+		},
+		{
+			name:             "after an idle close",
+			before:           []func(*testing.T, *schedulerTestEngine){optInWithUpdates(1), closeWhenIdle},
+			enableVersioning: true,
+			expected:         []int64{1, 2, 3},
+		},
+		{
+			name:             "past the limits",
+			before:           []func(*testing.T, *schedulerTestEngine){optInWithUpdates(12), deleteSchedule},
+			enableVersioning: true,
+			expected:         []int64{5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
+		},
+		{
+			name:             "after an unversioned schedule",
+			before:           []func(*testing.T, *schedulerTestEngine){deleteSchedule},
+			enableVersioning: true,
+			expected:         []int64{1},
+		},
+		{
+			name:   "without the opt-in",
+			before: []func(*testing.T, *schedulerTestEngine){optInWithUpdates(1), deleteSchedule},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newSchedulerTestEngine(t, defaultSchedule())
+			for _, step := range tc.before {
+				step(t, e)
+			}
+
+			for range 2 {
+				require.NoError(t, e.createSchedule("create-again", scheduleForVersions(), tc.enableVersioning))
+				require.NoError(t, e.readScheduler(func(s *scheduler.Scheduler, ctx chasm.Context) error {
+					require.False(t, s.GetClosed())
+					require.Equal(t, tc.expected, versionNumbers(s))
+					if !tc.enableVersioning {
+						require.Zero(t, s.GetCurrentVersion())
+						return nil
+					}
+					newest := tc.expected[len(tc.expected)-1]
+					require.Equal(t, newest, s.GetCurrentVersion())
+					protorequire.ProtoEqual(t,
+						configVersion(newest, e.timeSource.Now(), scheduleForVersions()),
+						s.Versions[newest].Get(ctx).ScheduleVersion)
+					return nil
+				}))
+			}
+		})
+	}
+}
+
+func TestHandler_CreateSchedule_KeepsVersionsOfOpenSchedule(t *testing.T) {
+	t.Parallel()
+	e := newSchedulerTestEngine(t, defaultSchedule())
+	_, err := scheduler.NewTestHandler(e.logger).UpdateSchedule(e.engineCtx, updateScheduleRequest(scheduleForVersions(), true))
+	require.NoError(t, err)
+
+	var alreadyExists *serviceerror.AlreadyExists
+	require.ErrorAs(t, e.createSchedule("create-again", defaultSchedule(), true), &alreadyExists)
+	now := e.timeSource.Now()
+	e.requireVersions(t, configVersion(1, now, defaultSchedule()), configVersion(2, now, scheduleForVersions()))
 }

@@ -268,6 +268,14 @@ func CreateScheduler(
 	ctx chasm.MutableContext,
 	req *schedulerpb.CreateScheduleRequest,
 ) (*Scheduler, error) {
+	return createSchedulerWithHistory(ctx, req, nil)
+}
+
+func createSchedulerWithHistory(
+	ctx chasm.MutableContext,
+	req *schedulerpb.CreateScheduleRequest,
+	history []*schedulerpb.ScheduleVersion,
+) (*Scheduler, error) {
 	sched, err := NewScheduler(
 		ctx,
 		req.FrontendRequest.Namespace,
@@ -289,6 +297,10 @@ func CreateScheduler(
 
 	if req.GetEnableVersioning() {
 		sched.Versioning = schedulerpb.VERSIONING_STATE_ENABLED
+		for _, version := range history {
+			sched.Versions[version.GetVersion()] = chasm.NewComponentField(ctx, &Version{ScheduleVersion: version})
+			sched.CurrentVersion = max(sched.GetCurrentVersion(), version.GetVersion())
+		}
 		sched.addConfigVersion(ctx, sched.GetSchedule())
 	}
 
