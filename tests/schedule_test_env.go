@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"go.temporal.io/sdk/workflow"
 	"go.temporal.io/server/api/adminservice/v1"
 	"go.temporal.io/server/api/historyservice/v1"
+	persistencespb "go.temporal.io/server/api/persistence/v1"
 	schedulespb "go.temporal.io/server/api/schedule/v1"
 	"go.temporal.io/server/chasm"
 	schedulerpb "go.temporal.io/server/chasm/lib/scheduler/gen/schedulerpb/v1"
@@ -42,6 +44,11 @@ var (
 	chasmContextFactory contextFactory = func(ctx context.Context) context.Context {
 		return metadata.NewOutgoingContext(ctx, metadata.Pairs(
 			headers.ExperimentHeaderName, "chasm-scheduler",
+		))
+	}
+	versioningContextFactory contextFactory = func(ctx context.Context) context.Context {
+		return metadata.NewOutgoingContext(ctx, metadata.Pairs(
+			headers.ExperimentHeaderName, "chasm-scheduler,schedule-versioning",
 		))
 	}
 	v1ContextFactory contextFactory = func(ctx context.Context) context.Context {
@@ -132,6 +139,32 @@ func (env *ScheduleTestEnv) createSchedule(ctx context.Context, t *testing.T, si
 		Schedule:   sched,
 		Identity:   "test",
 		RequestId:  uuid.NewString(),
+	})
+	require.NoError(t, err)
+}
+
+func (env *ScheduleTestEnv) updateScheduleRequest(sid string, sched *schedulepb.Schedule) *workflowservice.UpdateScheduleRequest {
+	return &workflowservice.UpdateScheduleRequest{
+		Namespace:  env.Namespace().String(),
+		ScheduleId: sid,
+		Schedule:   sched,
+		Identity:   "test",
+		RequestId:  uuid.NewString(),
+	}
+}
+
+func (env *ScheduleTestEnv) updateSchedule(ctx context.Context, t *testing.T, sid string, sched *schedulepb.Schedule) {
+	t.Helper()
+	_, err := env.FrontendClient().UpdateSchedule(ctx, env.updateScheduleRequest(sid, sched))
+	require.NoError(t, err)
+}
+
+func (env *ScheduleTestEnv) deleteSchedule(ctx context.Context, t *testing.T, sid string) {
+	t.Helper()
+	_, err := env.FrontendClient().DeleteSchedule(ctx, &workflowservice.DeleteScheduleRequest{
+		Namespace:  env.Namespace().String(),
+		ScheduleId: sid,
+		Identity:   "test",
 	})
 	require.NoError(t, err)
 }
@@ -349,6 +382,34 @@ func (env *ScheduleTestEnv) requireNoChasmSentinel(ctx context.Context, t *testi
 	require.False(t, state.GetSentinel(),
 		"a CHASM sentinel exists for schedule %q -- it would block migration for up to "+
 			"SentinelIdleTime (chasm/lib/scheduler/config.go), invalidating this test's timing", scheduleID)
+}
+
+func (env *ScheduleTestEnv) scheduleVersionNodes(ctx context.Context, t *testing.T, sid string) []*persistencespb.ChasmNode {
+	t.Helper()
+	resp, err := env.AdminClient().DescribeMutableState(ctx, &adminservice.DescribeMutableStateRequest{
+		Namespace: env.Namespace().String(),
+		Execution: &commonpb.WorkflowExecution{WorkflowId: sid},
+		Archetype: string(chasm.SchedulerArchetype),
+	})
+	require.NoError(t, err)
+	var nodes []*persistencespb.ChasmNode
+	for path, node := range resp.GetDatabaseMutableState().GetChasmNodes() {
+		if strings.HasPrefix(path, "Versions#") {
+			nodes = append(nodes, node)
+		}
+	}
+	return nodes
+}
+
+func (env *ScheduleTestEnv) scheduleVersions(ctx context.Context, t *testing.T, sid string) []*schedulerpb.ScheduleVersion {
+	t.Helper()
+	var versions []*schedulerpb.ScheduleVersion
+	for _, node := range env.scheduleVersionNodes(ctx, t, sid) {
+		version := &schedulerpb.ScheduleVersion{}
+		require.NoError(t, proto.Unmarshal(node.GetData().GetData(), version))
+		versions = append(versions, version)
+	}
+	return versions
 }
 
 // createV1Schedule creates a V1 (workflow-backed) schedule with CHASM disabled,

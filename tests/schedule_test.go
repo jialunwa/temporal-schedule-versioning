@@ -1,11 +1,15 @@
 package tests
 
 import (
+	"bytes"
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,6 +39,7 @@ import (
 	schedulerpb "go.temporal.io/server/chasm/lib/scheduler/gen/schedulerpb/v1"
 	"go.temporal.io/server/common"
 	"go.temporal.io/server/common/dynamicconfig"
+	"go.temporal.io/server/common/headers"
 	"go.temporal.io/server/common/log/tag"
 	"go.temporal.io/server/common/metrics"
 	"go.temporal.io/server/common/metrics/metricstest"
@@ -54,7 +59,11 @@ import (
 	"go.temporal.io/server/service/worker/dummy"
 	"go.temporal.io/server/service/worker/scheduler"
 	"go.temporal.io/server/tests/testcore"
+	"go.temporal.io/server/tools/tdbg"
+	"go.temporal.io/server/tools/tdbg/tdbgtest"
 	"go.temporal.io/testx/failpoint"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -122,6 +131,40 @@ func triggerPatch(policy enumspb.ScheduleOverlapPolicy) *schedulepb.SchedulePatc
 	return &schedulepb.SchedulePatch{
 		TriggerImmediately: &schedulepb.TriggerImmediatelyRequest{OverlapPolicy: policy},
 	}
+}
+
+func configVersion(version int64, sched *schedulepb.Schedule) *schedulerpb.ScheduleVersion {
+	config := common.CloneProto(sched)
+	config.State = nil
+	return &schedulerpb.ScheduleVersion{
+		Version: version,
+		Content: &schedulerpb.ScheduleVersion_Config{Config: config},
+	}
+}
+
+func deleteMarkerVersion(version int64) *schedulerpb.ScheduleVersion {
+	return &schedulerpb.ScheduleVersion{
+		Version: version,
+		Content: &schedulerpb.ScheduleVersion_CloseMarker{
+			CloseMarker: &schedulerpb.CloseMarker{Kind: schedulerpb.CLOSE_KIND_DELETE},
+		},
+	}
+}
+
+func requireVersions(t *testing.T, got []*schedulerpb.ScheduleVersion, want ...*schedulerpb.ScheduleVersion) {
+	t.Helper()
+	require.Len(t, got, len(want))
+	slices.SortFunc(got, func(a, b *schedulerpb.ScheduleVersion) int {
+		return cmp.Compare(a.GetVersion(), b.GetVersion())
+	})
+	for i, version := range got {
+		require.NotNil(t, version.GetCreateTime())
+		protorequire.ProtoEqual(t, want[i], version, protorequire.IgnoreFields("create_time"))
+	}
+}
+
+func scheduledByVersion(memo *commonpb.Memo) string {
+	return string(memo.GetFields()["TemporalScheduledByVersion"].GetData())
 }
 
 // calendarSpec builds a single-instant calendar spec at the given time.
@@ -7778,6 +7821,452 @@ func (s *ScheduleCHASMSuite) TestCreateSchedule_CrossPathRetry() {
 
 			require.Equal(t, tt.wantReal == v1Real, isV1Real(ctx, t, sid), "V1 real scheduler")
 			require.Equal(t, tt.wantReal == v2Real, isV2Real(ctx, t, sid), "V2 real scheduler")
+		})
+	}
+}
+
+func (s *ScheduleCHASMSuite) TestVersions_ScheduleLife() {
+	t := s.T()
+	env := newScheduleEnv(t, scheduleCommonOpts(t)...)
+	ctx, optIn := chasmContextFactory(s.Context()), versioningContextFactory(s.Context())
+	const sid = "sched-versions"
+	weekdays := func(cron string) *schedulepb.Schedule {
+		return &schedulepb.Schedule{
+			Spec:   &schedulepb.ScheduleSpec{CronString: []string{cron}},
+			Action: env.startWorkflowAction("wf-"+sid, "noop"),
+			State:  &schedulepb.ScheduleState{Paused: true},
+		}
+	}
+	weekdaysVersion := func(version int64, hour int32) *schedulerpb.ScheduleVersion {
+		return configVersion(version, &schedulepb.Schedule{
+			Spec: &schedulepb.ScheduleSpec{StructuredCalendar: []*schedulepb.StructuredCalendarSpec{{
+				Second:     []*schedulepb.Range{{}},
+				Minute:     []*schedulepb.Range{{}},
+				Hour:       []*schedulepb.Range{{Start: hour}},
+				DayOfMonth: []*schedulepb.Range{{Start: 1, End: 31}},
+				Month:      []*schedulepb.Range{{Start: 1, End: 12}},
+				DayOfWeek:  []*schedulepb.Range{{Start: 1, End: 5}},
+				Comment:    "morning",
+			}}},
+			Action:   env.startWorkflowAction("wf-"+sid, "noop"),
+			Policies: &schedulepb.SchedulePolicies{},
+		})
+	}
+	first, second := weekdaysVersion(1, 9), weekdaysVersion(2, 10)
+
+	env.createSchedule(optIn, t, sid, weekdays("0 9 * * MON-FRI # morning"))
+	requireVersions(t, env.scheduleVersions(ctx, t, sid), first)
+
+	env.updateSchedule(ctx, t, sid, weekdays("0 10 * * MON-FRI # morning"))
+	requireVersions(t, env.scheduleVersions(ctx, t, sid), first, second)
+
+	env.updateSchedule(ctx, t, sid, weekdays("0 10 * * MON-FRI # later"))
+	requireVersions(t, env.scheduleVersions(ctx, t, sid), first, second)
+
+	for _, note := range []string{"one", "two"} {
+		require.NoError(t, env.SdkClient().ScheduleClient().GetHandle(ctx, sid).Update(ctx, sdkclient.ScheduleUpdateOptions{
+			DoUpdate: func(input sdkclient.ScheduleUpdateInput) (*sdkclient.ScheduleUpdate, error) {
+				input.Description.Schedule.State.Note = note
+				return &sdkclient.ScheduleUpdate{Schedule: &input.Description.Schedule}, nil
+			},
+		}))
+		requireVersions(t, env.scheduleVersions(ctx, t, sid), first, second)
+	}
+
+	env.deleteSchedule(ctx, t, sid)
+	requireVersions(t, env.scheduleVersions(ctx, t, sid), first, second, deleteMarkerVersion(3))
+
+	env.createSchedule(optIn, t, sid, weekdays("0 9 * * MON-FRI # morning"))
+	requireVersions(t, env.scheduleVersions(ctx, t, sid), first, second, deleteMarkerVersion(3), weekdaysVersion(4, 9))
+
+	env.deleteSchedule(ctx, t, sid)
+	env.createSchedule(ctx, t, sid, weekdays("0 9 * * MON-FRI # morning"))
+	requireVersions(t, env.scheduleVersions(ctx, t, sid))
+}
+
+func (s *ScheduleCHASMSuite) TestVersions_OptInByUpdate() {
+	t := s.T()
+	env := newScheduleEnv(t, append(scheduleCommonOpts(t), testcore.WithDedicatedCluster())...)
+	ctx, optIn := chasmContextFactory(s.Context()), versioningContextFactory(s.Context())
+	const sid = "sched-versions-opt-in"
+	hourly := &schedulepb.Schedule{
+		Spec:     intervalSpec(noOpInterval),
+		Action:   env.startWorkflowAction("wf-"+sid, "noop"),
+		Policies: &schedulepb.SchedulePolicies{},
+	}
+	daily := common.CloneProto(hourly)
+	daily.Spec = intervalSpec(24 * noOpInterval)
+
+	env.createSchedule(ctx, t, sid, hourly)
+	requireVersions(t, env.scheduleVersions(ctx, t, sid))
+	// The next request loads the schedule from the database.
+	env.CloseShard(env.NamespaceID().String(), sid)
+
+	env.updateSchedule(optIn, t, sid, daily)
+	requireVersions(t, env.scheduleVersions(ctx, t, sid), configVersion(1, hourly), configVersion(2, daily))
+}
+
+func (s *ScheduleCHASMSuite) TestVersions_DescribeAndListMatchUnversioned() {
+	t := s.T()
+	env := newScheduleEnv(t, scheduleCommonOpts(t)...)
+	schedule := &schedulepb.Schedule{
+		Spec:   &schedulepb.ScheduleSpec{CronString: []string{"0 9 1 1 * 2099 # morning"}},
+		Action: env.startWorkflowAction("wf-sched-versions-answers", "noop"),
+		State:  &schedulepb.ScheduleState{Paused: true},
+	}
+	changed := common.CloneProto(schedule)
+	changed.State.Notes = "changed"
+	changed.Policies = &schedulepb.SchedulePolicies{PauseOnFailure: true}
+
+	answers := func(sid string, newContext contextFactory) (*workflowservice.DescribeScheduleResponse, *schedulepb.ScheduleListEntry) {
+		ctx := newContext(s.Context())
+		env.createSchedule(ctx, t, sid, schedule)
+		env.updateSchedule(ctx, t, sid, changed)
+		description, err := env.FrontendClient().DescribeSchedule(ctx, &workflowservice.DescribeScheduleRequest{
+			Namespace:  env.Namespace().String(),
+			ScheduleId: sid,
+		})
+		require.NoError(t, err)
+		return description, env.getScheduleEntryFromVisibility(t, sid, newContext, func(entry *schedulepb.ScheduleListEntry) bool {
+			return entry.GetInfo().GetNotes() == "changed"
+		})
+	}
+	description, entry := answers("sched-versioned", versioningContextFactory)
+	unversionedDescription, unversionedEntry := answers("sched-unversioned", chasmContextFactory)
+
+	requireVersions(t, env.scheduleVersions(chasmContextFactory(s.Context()), t, "sched-unversioned"))
+	protorequire.ProtoEqual(t, unversionedDescription.GetInfo(), description.GetInfo(),
+		protorequire.IgnoreFields("create_time", "update_time", "state_size_bytes"))
+	protorequire.ProtoEqual(t, unversionedDescription, description, protorequire.IgnoreFields("info"))
+	protorequire.ProtoEqual(t, unversionedEntry, entry, protorequire.IgnoreFields("schedule_id"))
+}
+
+func (s *ScheduleCHASMSuite) TestVersions_ReadWithTdbg() {
+	t := s.T()
+	env := newScheduleEnv(t, scheduleCommonOpts(t)...)
+	ctx := versioningContextFactory(s.Context())
+	const sid = "sched-versions-tdbg"
+	hourly := &schedulepb.Schedule{
+		Spec:     intervalSpec(noOpInterval),
+		Action:   env.startWorkflowAction("wf-"+sid, "noop"),
+		Policies: &schedulepb.SchedulePolicies{},
+	}
+	hourly.GetAction().GetStartWorkflow().Input = &commonpb.Payloads{
+		Payloads: []*commonpb.Payload{{Data: bytes.Repeat([]byte("a"), 1024*1024)}},
+	}
+	daily := common.CloneProto(hourly)
+	daily.Spec = intervalSpec(24 * noOpInterval)
+
+	shownVersions := func() []*schedulerpb.ScheduleVersion {
+		var out bytes.Buffer
+		require.NoError(t, tdbgtest.NewCliApp(func(params *tdbg.Params) {
+			params.ClientFactory = tdbg.NewClientFactory(tdbg.WithFrontendAddress(env.FrontendGRPCAddress()))
+			params.Writer = &out
+			params.ErrWriter = &out
+		}).RunContext(ctx, []string{
+			"tdbg", "--namespace", env.Namespace().String(),
+			"execution", "describe", "--business-id", sid, "--archetype", string(chasm.SchedulerArchetype),
+		}))
+		// The mutable state printed before the tree names dropped versions too.
+		_, tree, found := strings.Cut(out.String(), "CHASM Tree Nodes:")
+		require.True(t, found)
+		var nodes map[string]struct {
+			DecodedData json.RawMessage `json:"decodedData"`
+		}
+		require.NoError(t, json.NewDecoder(strings.NewReader(tree)).Decode(&nodes))
+
+		var versions []*schedulerpb.ScheduleVersion
+		for path, node := range nodes {
+			if strings.HasPrefix(path, "Versions#") {
+				version := &schedulerpb.ScheduleVersion{}
+				require.NoError(t, protojson.Unmarshal(node.DecodedData, version))
+				versions = append(versions, version)
+			}
+		}
+		return versions
+	}
+
+	env.createSchedule(ctx, t, sid, hourly)
+	env.updateSchedule(ctx, t, sid, daily)
+	requireVersions(t, shownVersions(), configVersion(1, hourly), configVersion(2, daily))
+
+	env.deleteSchedule(ctx, t, sid)
+	requireVersions(t, shownVersions(), configVersion(2, daily), deleteMarkerVersion(3))
+}
+
+func (s *ScheduleCHASMSuite) TestVersions_ConcurrentUpdates() {
+	t := s.T()
+	const updates = 30
+	tweakables := chasmscheduler.DefaultTweakables
+	tweakables.MaxPastVersions = updates
+	env := newScheduleEnv(t, append(scheduleCommonOpts(t),
+		testcore.WithDynamicConfig(chasmscheduler.CurrentTweakables, tweakables),
+	)...)
+	ctx := versioningContextFactory(s.Context())
+	const sid = "sched-versions-concurrent"
+	everyHours := func(hours int64) *schedulepb.Schedule {
+		return &schedulepb.Schedule{
+			Spec:   intervalSpec(time.Duration(hours) * time.Hour),
+			Action: env.startWorkflowAction("wf-"+sid, "noop"),
+		}
+	}
+
+	env.createSchedule(ctx, t, sid, everyHours(1))
+	expected := []int64{1}
+	errs := make([]error, updates)
+	var wg sync.WaitGroup
+	for i := range updates {
+		hours := int64(i + 2)
+		expected = append(expected, hours)
+		wg.Go(func() {
+			_, errs[i] = env.FrontendClient().UpdateSchedule(ctx, env.updateScheduleRequest(sid, everyHours(hours)))
+		})
+	}
+	s.Join(&wg)
+	require.NoError(t, errors.Join(errs...))
+
+	var numbers, hours []int64
+	for _, version := range env.scheduleVersions(ctx, t, sid) {
+		numbers = append(numbers, version.GetVersion())
+		hours = append(hours, int64(version.GetConfig().GetSpec().GetInterval()[0].GetInterval().AsDuration()/time.Hour))
+	}
+	require.ElementsMatch(t, expected, numbers)
+	require.ElementsMatch(t, expected, hours)
+}
+
+func (s *ScheduleCHASMSuite) TestVersions_RunsMatchTheirVersionUnderAllowAll() {
+	t := s.T()
+	env := newScheduleEnv(t, scheduleCommonOpts(t)...)
+	ctx := versioningContextFactory(s.Context())
+	const (
+		sid             = "sched-versions-allow-all"
+		rounds          = 10
+		runsPerRound    = 4
+		updatesPerRound = 3
+	)
+	withInput := func(version int) *schedulepb.Schedule {
+		schedule := &schedulepb.Schedule{
+			Spec:   intervalSpec(time.Minute),
+			Action: env.startWorkflowAction("wf-"+sid, "noop"),
+			State:  &schedulepb.ScheduleState{Paused: true},
+		}
+		schedule.GetAction().GetStartWorkflow().Input = payloads.EncodeInt(version)
+		return schedule
+	}
+
+	env.createSchedule(ctx, t, sid, withInput(1))
+	version := 1
+	firstTime := time.Now().UTC().Truncate(time.Hour).Add(-24 * time.Hour)
+	for round := range rounds {
+		start := firstTime.Add(time.Duration(round*runsPerRound) * time.Minute)
+		end := start.Add((runsPerRound - 1) * time.Minute)
+		env.patchSchedule(ctx, t, sid, backfillPatch(start, end, enumspb.SCHEDULE_OVERLAP_POLICY_ALLOW_ALL))
+		for range updatesPerRound {
+			version++
+			env.updateSchedule(ctx, t, sid, withInput(version))
+		}
+		await.Require(ctx, t, func(t *await.T) {
+			response, err := env.FrontendClient().DescribeSchedule(t.Context(), &workflowservice.DescribeScheduleRequest{
+				Namespace:  env.Namespace().String(),
+				ScheduleId: sid,
+			})
+			require.NoError(t, err)
+			require.EqualValues(t, (round+1)*runsPerRound, response.GetInfo().GetActionCount())
+		}, await.Timeout(awaitTimeout))
+	}
+
+	var runs []*workflowpb.WorkflowExecutionInfo
+	await.Require(ctx, t, func(t *await.T) {
+		response, err := env.FrontendClient().ListWorkflowExecutions(t.Context(), &workflowservice.ListWorkflowExecutionsRequest{
+			Namespace: env.Namespace().String(),
+			Query:     fmt.Sprintf("%s = '%s'", sadefs.TemporalScheduledById, sid),
+		})
+		require.NoError(t, err)
+		runs = response.GetExecutions()
+		require.Len(t, runs, rounds*runsPerRound)
+	}, await.Timeout(awaitTimeout))
+
+	used := make(map[int]struct{})
+	for _, run := range runs {
+		response, err := env.FrontendClient().GetWorkflowExecutionHistory(ctx, &workflowservice.GetWorkflowExecutionHistoryRequest{
+			Namespace:       env.Namespace().String(),
+			Execution:       run.GetExecution(),
+			MaximumPageSize: 1,
+		})
+		require.NoError(t, err)
+		started := response.GetHistory().GetEvents()[0].GetWorkflowExecutionStartedEventAttributes()
+		var input int
+		require.NoError(t, payloads.Decode(started.GetInput(), &input))
+		require.Equal(t, strconv.Itoa(input), scheduledByVersion(started.GetMemo()))
+		used[input] = struct{}{}
+	}
+	require.GreaterOrEqual(t, len(used), rounds/2)
+}
+
+func (s *ScheduleCHASMSuite) TestVersions_LostStartReplyKeepsFirstVersion() {
+	t := s.T()
+	env := newScheduleEnv(t, scheduleCommonOpts(t)...)
+	ctx := versioningContextFactory(s.Context())
+	const sid = "sched-versions-lost-reply"
+	hourly := &schedulepb.Schedule{
+		Spec:   intervalSpec(noOpInterval),
+		Action: env.startWorkflowAction("wf-"+sid, "noop"),
+	}
+	daily := common.CloneProto(hourly)
+	daily.Spec = intervalSpec(24 * noOpInterval)
+
+	type start struct{ runID, version string }
+	starts := make(chan start, 100)
+	env.InjectFailpoint(
+		grpcfaults.UnaryCall.After(),
+		testcore.OnEndpoint(workflowservice.WorkflowService_StartWorkflowExecution_FullMethodName),
+	).CallWith(func(_ context.Context, result grpcfaults.Result) error {
+		version := scheduledByVersion(result.Request.(*workflowservice.StartWorkflowExecutionRequest).GetMemo())
+		starts <- start{result.Response.(*workflowservice.StartWorkflowExecutionResponse).GetRunId(), version}
+		if version == "1" {
+			return serviceerror.NewUnavailable("lost start reply")
+		}
+		return nil
+	})
+
+	env.createSchedule(ctx, t, sid, hourly)
+	env.patchSchedule(ctx, t, sid, triggerPatch(enumspb.SCHEDULE_OVERLAP_POLICY_ALLOW_ALL))
+	first := s.Rcv(starts)
+	require.Equal(t, "1", first.version)
+	env.updateSchedule(ctx, t, sid, daily)
+	retry := s.Rcv(starts)
+	for retry.version == "1" {
+		retry = s.Rcv(starts)
+	}
+	require.Equal(t, start{first.runID, "2"}, retry)
+
+	wid := env.awaitAnyAction(ctx, t, sid)
+	response, err := env.FrontendClient().DescribeWorkflowExecution(ctx, &workflowservice.DescribeWorkflowExecutionRequest{
+		Namespace: env.Namespace().String(),
+		Execution: &commonpb.WorkflowExecution{WorkflowId: wid, RunId: first.runID},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "1", scheduledByVersion(response.GetWorkflowExecutionInfo().GetMemo()))
+}
+
+func (s *ScheduleV1Suite) TestVersioningHeaderChangesNothing() {
+	t := s.T()
+	env := newScheduleEnv(t, scheduleCommonOpts(t)...)
+	ctx := metadata.NewOutgoingContext(s.Context(), metadata.Pairs(headers.ExperimentHeaderName, "schedule-versioning"))
+	const sid = "sched-versions-v1"
+	hourly := &schedulepb.Schedule{
+		Spec:   intervalSpec(noOpInterval),
+		Action: env.startWorkflowAction("wf-"+sid, "noop"),
+	}
+	daily := common.CloneProto(hourly)
+	daily.Spec = intervalSpec(24 * noOpInterval)
+
+	env.createV1Schedule(ctx, t, sid, hourly, nil)
+	env.OverrideDynamicConfig(dynamicconfig.EnableChasm, true)
+	env.updateSchedule(ctx, t, sid, daily)
+	env.patchSchedule(ctx, t, sid, triggerPatch(enumspb.SCHEDULE_OVERLAP_POLICY_ALLOW_ALL))
+
+	var action *schedulepb.ScheduleActionResult
+	await.Require(ctx, t, func(t *await.T) {
+		response, err := env.FrontendClient().DescribeSchedule(t.Context(), &workflowservice.DescribeScheduleRequest{
+			Namespace:  env.Namespace().String(),
+			ScheduleId: sid,
+		})
+		require.NoError(t, err)
+		protorequire.ProtoEqual(t, daily.GetSpec(), response.GetSchedule().GetSpec())
+		require.Len(t, response.GetInfo().GetRecentActions(), 1)
+		action = response.GetInfo().GetRecentActions()[0]
+	}, await.Timeout(awaitTimeout))
+	response, err := env.FrontendClient().DescribeWorkflowExecution(ctx, &workflowservice.DescribeWorkflowExecutionRequest{
+		Namespace: env.Namespace().String(),
+		Execution: action.GetStartWorkflowResult(),
+	})
+	require.NoError(t, err)
+	require.Empty(t, response.GetWorkflowExecutionInfo().GetMemo().GetFields())
+	env.requireNoChasmSentinel(ctx, t, sid)
+}
+
+func (s *ScheduleCHASMSuite) TestVersions_Scale() {
+	const (
+		updates      = 110
+		maxStateSize = 8 * 1024 * 1024
+	)
+	defaultLimits := chasmscheduler.DefaultTweakables
+	largeLimits := defaultLimits
+	largeLimits.MaxPastVersions = 1000
+	largeLimits.MaxPastVersionsBytes = 1024 * 1024 * 1024
+
+	for _, tc := range []struct {
+		name       string
+		newContext contextFactory
+		tweakables chasmscheduler.Tweakables
+		inputKiB   int
+		passed     int
+		kept       int
+	}{
+		{"DefaultLimits/0KiB", versioningContextFactory, defaultLimits, 0, updates, 11},
+		{"DefaultLimits/100KiB", versioningContextFactory, defaultLimits, 100, updates, 11},
+		{"DefaultLimits/1900KiB", versioningContextFactory, defaultLimits, 1900, updates, 2},
+		{"LargeLimits/0KiB", versioningContextFactory, largeLimits, 0, updates, updates + 1},
+		{"LargeLimits/100KiB", versioningContextFactory, largeLimits, 100, 80, 81},
+		{"LargeLimits/1900KiB", versioningContextFactory, largeLimits, 1900, 3, 4},
+		{"Unversioned/0KiB", chasmContextFactory, defaultLimits, 0, updates, 0},
+		{"Unversioned/100KiB", chasmContextFactory, defaultLimits, 100, updates, 0},
+		{"Unversioned/1900KiB", chasmContextFactory, defaultLimits, 1900, updates, 0},
+	} {
+		s.Run(tc.name, func(s *ScheduleCHASMSuite) {
+			t := s.T()
+			env := newScheduleEnv(t, append(scheduleCommonOpts(t),
+				testcore.WithDynamicConfig(chasmscheduler.CurrentTweakables, tc.tweakables),
+			)...)
+			ctx := tc.newContext(s.Context())
+			const sid = "sched-versions-scale"
+			everyHours := func(hours int) *schedulepb.Schedule {
+				schedule := &schedulepb.Schedule{
+					Spec:   intervalSpec(time.Duration(hours) * time.Hour),
+					Action: env.startWorkflowAction("wf-"+sid, "noop"),
+					State:  &schedulepb.ScheduleState{Paused: true},
+				}
+				schedule.GetAction().GetStartWorkflow().Input = payloads.EncodeBytes(make([]byte, tc.inputKiB*1024))
+				return schedule
+			}
+
+			began := time.Now()
+			env.createSchedule(ctx, t, sid, everyHours(1))
+			var stateSize, largestStateSize int64
+			passed := 0
+			for passed < updates {
+				_, err := env.FrontendClient().UpdateSchedule(ctx, env.updateScheduleRequest(sid, everyHours(passed+2)))
+				if err != nil {
+					t.Logf("update %d: %v", passed+1, err)
+					break
+				}
+				passed++
+				response, err := env.FrontendClient().DescribeSchedule(ctx, &workflowservice.DescribeScheduleRequest{
+					Namespace:  env.Namespace().String(),
+					ScheduleId: sid,
+				})
+				if err != nil {
+					t.Logf("describe after update %d: %v", passed, err)
+					break
+				}
+				stateSize = response.GetInfo().GetStateSizeBytes()
+				largestStateSize = max(largestStateSize, stateSize)
+			}
+			took := time.Since(began)
+
+			nodes := env.scheduleVersionNodes(ctx, t, sid)
+			var versionBytes int
+			for _, node := range nodes {
+				versionBytes += node.Size()
+			}
+			t.Logf("SCALE %s updates=%d versions=%d bytes/version=%d state=%d largest=%d took=%v",
+				tc.name, passed, len(nodes), versionBytes/max(len(nodes), 1), stateSize, largestStateSize, took.Round(time.Millisecond))
+			require.Equal(t, tc.passed, passed)
+			require.Len(t, nodes, tc.kept)
+			if passed == updates {
+				require.Less(t, largestStateSize, int64(maxStateSize))
+			}
 		})
 	}
 }
