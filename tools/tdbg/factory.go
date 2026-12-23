@@ -56,6 +56,9 @@ type (
 	staticFrontendAddress string
 )
 
+// Describing an execution can return its state twice, which can pass gRPC's default of 4 MiB.
+const maxReceiveMessageSize = 128 * 1024 * 1024
+
 var netClient HttpGetter = &http.Client{
 	Timeout: time.Second * 10,
 }
@@ -113,6 +116,7 @@ func (b *clientFactory) createGRPCConnection(c *cli.Context) (*grpc.ClientConn, 
 	dialOpts := []grpc.DialOption{
 		grpcSecurityOptions,
 		grpc.WithChainUnaryInterceptor(callerInfoInterceptor),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(maxReceiveMessageSize)),
 	}
 
 	connection, err := grpc.NewClient(frontendAddress, dialOpts...)
