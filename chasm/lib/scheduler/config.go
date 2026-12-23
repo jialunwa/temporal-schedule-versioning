@@ -23,6 +23,8 @@ type (
 		IdleTime                          time.Duration // How long to keep schedules after they're done
 		EventLogMaxEntries                int           // Maximum EventLog entries retained per component; the earliest entries are dropped beyond this.
 		EventLogMaxMessageLen             int           // Maximum byte length of an EventLog message; longer messages are truncated at a UTF-8 boundary.
+		MaxPastVersions                   int           // Maximum past versions kept per schedule; the oldest are dropped beyond this.
+		MaxPastVersionsBytes              int           // Maximum total bytes of past versions kept per schedule. The newest past config is kept even beyond this.
 	}
 
 	// Config is the CHASM Scheduler dynamic config, shared among all sub-components.
@@ -100,6 +102,8 @@ var (
 		IdleTime:                          7 * 24 * time.Hour,
 		EventLogMaxEntries:                30,
 		EventLogMaxMessageLen:             1000,
+		MaxPastVersions:                   10,
+		MaxPastVersionsBytes:              1024 * 1024,
 	}
 )
 

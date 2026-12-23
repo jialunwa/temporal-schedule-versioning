@@ -38,8 +38,14 @@ var chasmComponents = map[uint32]*chasmComponent{
 			"Generator":            {kind: chasmFieldComponent, componentID: 545946520},
 			"Invoker":              {kind: chasmFieldComponent, componentID: 2628858954},
 			"LastCompletionResult": {kind: chasmFieldData, newData: func() proto.Message { return &schedulerpb.LastCompletionResult{} }},
+			"Versions":             {kind: chasmFieldMapComponent, componentID: 484416881},
 			"Visibility":           {kind: chasmFieldComponent, componentID: 2662156547},
 		},
+	},
+	484416881: {
+		fqn:     "scheduler.version",
+		newData: func() proto.Message { return &schedulerpb.ScheduleVersion{} },
+		fields:  map[string]chasmField{},
 	},
 	519693434: {
 		fqn:     "workflow.update",

@@ -48,6 +48,7 @@ type Scheduler struct {
 	Generator   chasm.Field[*Generator]
 	Invoker     chasm.Field[*Invoker]
 	Backfillers chasm.Map[string, *Backfiller] // Backfill ID => *Backfiller
+	Versions    chasm.Map[int64, *Version]     // Version number => *Version
 
 	// Human-readable event history used for debugging.
 	EventLog chasm.Field[*EventLog]
@@ -139,6 +140,7 @@ func NewScheduler(
 		},
 		cacheConflictToken:   scheduler.InitialConflictToken,
 		Backfillers:          make(chasm.Map[string, *Backfiller]),
+		Versions:             make(chasm.Map[int64, *Version]),
 		LastCompletionResult: chasm.NewDataField(ctx, &schedulerpb.LastCompletionResult{}),
 		EventLog:             chasm.NewComponentField(ctx, NewEventLog(ctx)),
 	}
@@ -322,6 +324,7 @@ func CreateSchedulerFromMigration(
 		SchedulerState:       state.GetSchedulerState(),
 		cacheConflictToken:   state.GetSchedulerState().GetConflictToken(),
 		Backfillers:          make(chasm.Map[string, *Backfiller]),
+		Versions:             make(chasm.Map[int64, *Version]),
 		LastCompletionResult: chasm.NewDataField(ctx, lastCompletion),
 		EventLog:             chasm.NewComponentField(ctx, NewEventLog(ctx)),
 	}

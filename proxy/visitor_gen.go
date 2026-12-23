@@ -269,6 +269,7 @@ var internalTypes = map[reflect.Type]struct{}{
 	reflect.TypeFor[*schedulerpb.InvokerProcessBufferTask]():                              {},
 	reflect.TypeFor[*schedulerpb.InvokerState]():                                          {},
 	reflect.TypeFor[*schedulerpb.LastCompletionResult]():                                  {},
+	reflect.TypeFor[*schedulerpb.ScheduleVersion]():                                       {},
 	reflect.TypeFor[*schedulerpb.SchedulerCallbacksTask]():                                {},
 	reflect.TypeFor[*schedulerpb.SchedulerIdleTask]():                                     {},
 	reflect.TypeFor[*schedulerpb.SchedulerMigrateToWorkflowTask]():                        {},
@@ -1705,6 +1706,19 @@ func (w *walker) visit(ctx context.Context, p *path, objs ...any) error {
 			}
 			if v := o.GetFailure(); v != nil {
 				if err := w.visitPublic(ctx, p.field("Failure", "temporal.server.chasm.lib.scheduler.proto.v1.LastCompletionResult.failure"), v); err != nil {
+					return err
+				}
+			}
+		case *schedulerpb.ScheduleVersion:
+			if o == nil {
+				continue
+			}
+			ctx, err := w.enter(ctx, p, o)
+			if err != nil {
+				return err
+			}
+			if v := o.GetConfig(); v != nil {
+				if err := w.visitPublic(ctx, p.field("Config", "temporal.server.chasm.lib.scheduler.proto.v1.ScheduleVersion.config"), v); err != nil {
 					return err
 				}
 			}

@@ -2,6 +2,8 @@
 package schedulerpb
 
 import (
+	"fmt"
+
 	"google.golang.org/protobuf/proto"
 )
 
@@ -34,6 +36,80 @@ func (this *SchedulerState) Equal(that interface{}) bool {
 	case *SchedulerState:
 		that1 = t
 	case SchedulerState:
+		that1 = &t
+	default:
+		return false
+	}
+
+	return proto.Equal(this, that1)
+}
+
+// Marshal an object of type ScheduleVersion to the protobuf v3 wire format
+func (val *ScheduleVersion) Marshal() ([]byte, error) {
+	return proto.Marshal(val)
+}
+
+// Unmarshal an object of type ScheduleVersion from the protobuf v3 wire format
+func (val *ScheduleVersion) Unmarshal(buf []byte) error {
+	return proto.Unmarshal(buf, val)
+}
+
+// Size returns the size of the object, in bytes, once serialized
+func (val *ScheduleVersion) Size() int {
+	return proto.Size(val)
+}
+
+// Equal returns whether two ScheduleVersion values are equivalent by recursively
+// comparing the message's fields.
+// For more information see the documentation for
+// https://pkg.go.dev/google.golang.org/protobuf/proto#Equal
+func (this *ScheduleVersion) Equal(that interface{}) bool {
+	if that == nil {
+		return this == nil
+	}
+
+	var that1 *ScheduleVersion
+	switch t := that.(type) {
+	case *ScheduleVersion:
+		that1 = t
+	case ScheduleVersion:
+		that1 = &t
+	default:
+		return false
+	}
+
+	return proto.Equal(this, that1)
+}
+
+// Marshal an object of type CloseMarker to the protobuf v3 wire format
+func (val *CloseMarker) Marshal() ([]byte, error) {
+	return proto.Marshal(val)
+}
+
+// Unmarshal an object of type CloseMarker from the protobuf v3 wire format
+func (val *CloseMarker) Unmarshal(buf []byte) error {
+	return proto.Unmarshal(buf, val)
+}
+
+// Size returns the size of the object, in bytes, once serialized
+func (val *CloseMarker) Size() int {
+	return proto.Size(val)
+}
+
+// Equal returns whether two CloseMarker values are equivalent by recursively
+// comparing the message's fields.
+// For more information see the documentation for
+// https://pkg.go.dev/google.golang.org/protobuf/proto#Equal
+func (this *CloseMarker) Equal(that interface{}) bool {
+	if that == nil {
+		return this == nil
+	}
+
+	var that1 *CloseMarker
+	switch t := that.(type) {
+	case *CloseMarker:
+		that1 = t
+	case CloseMarker:
 		that1 = &t
 	default:
 		return false
@@ -336,4 +412,40 @@ func (this *Event) Equal(that interface{}) bool {
 	}
 
 	return proto.Equal(this, that1)
+}
+
+var (
+	VersioningState_shorthandValue = map[string]int32{
+		"Unspecified": 0,
+		"Enabled":     1,
+	}
+)
+
+// VersioningStateFromString parses a VersioningState value from  either the protojson
+// canonical SCREAMING_CASE enum or the traditional temporal PascalCase enum to VersioningState
+func VersioningStateFromString(s string) (VersioningState, error) {
+	if v, ok := VersioningState_value[s]; ok {
+		return VersioningState(v), nil
+	} else if v, ok := VersioningState_shorthandValue[s]; ok {
+		return VersioningState(v), nil
+	}
+	return VersioningState(0), fmt.Errorf("%s is not a valid VersioningState", s)
+}
+
+var (
+	CloseKind_shorthandValue = map[string]int32{
+		"Unspecified": 0,
+		"Delete":      1,
+	}
+)
+
+// CloseKindFromString parses a CloseKind value from  either the protojson
+// canonical SCREAMING_CASE enum or the traditional temporal PascalCase enum to CloseKind
+func CloseKindFromString(s string) (CloseKind, error) {
+	if v, ok := CloseKind_value[s]; ok {
+		return CloseKind(v), nil
+	} else if v, ok := CloseKind_shorthandValue[s]; ok {
+		return CloseKind(v), nil
+	}
+	return CloseKind(0), fmt.Errorf("%s is not a valid CloseKind", s)
 }

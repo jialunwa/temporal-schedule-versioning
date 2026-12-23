@@ -12,6 +12,9 @@ message CreateScheduleRequest {
   string namespace_id = 1;
 
   temporal.api.workflowservice.v1.CreateScheduleRequest frontend_request = 2;
+
+  // Turns versioning on for the new schedule.
+  bool enable_versioning = 3;
 }
 
 message CreateScheduleResponse {
@@ -23,6 +26,9 @@ message UpdateScheduleRequest {
   string namespace_id = 1;
 
   temporal.api.workflowservice.v1.UpdateScheduleRequest frontend_request = 2;
+
+  // Turns versioning on if it is off. False never turns it off.
+  bool enable_versioning = 3;
 }
 
 message UpdateScheduleResponse {

@@ -58,6 +58,44 @@ message SchedulerState {
   // fall back to the recomputed value, which is what makes the rollout a no-op
   // until the first Generator tick advances it.
   google.protobuf.Timestamp last_event_time = 13;
+
+  // Whether changes to the schedule's config are kept as versions.
+  VersioningState versioning = 14;
+
+  // Number of the newest version. Zero while versioning is off.
+  int64 current_version = 15;
+}
+
+enum VersioningState {
+  // Versioning is off.
+  VERSIONING_STATE_UNSPECIFIED = 0;
+  VERSIONING_STATE_ENABLED = 1;
+}
+
+message ScheduleVersion {
+  // Counts up from 1 and never goes back down.
+  int64 version = 1;
+
+  // When this became the newest version.
+  google.protobuf.Timestamp create_time = 2;
+
+  oneof content {
+    // The schedule's spec, action and policies. Its state is always unset.
+    temporal.api.schedule.v1.Schedule config = 3;
+
+    // Set when this version closed the schedule instead of changing its config.
+    CloseMarker close_marker = 4;
+  }
+}
+
+message CloseMarker {
+  // How the schedule was closed.
+  CloseKind kind = 1;
+}
+
+enum CloseKind {
+  CLOSE_KIND_UNSPECIFIED = 0;
+  CLOSE_KIND_DELETE = 1;
 }
 
 // WorkflowMigrationState tracks the state of an in-progress V2-to-V1 migration.
