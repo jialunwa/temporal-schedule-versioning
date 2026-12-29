@@ -965,19 +965,19 @@ func (s *Scheduler) Update(
 }
 
 func (s *Scheduler) recordConfigChange(ctx chasm.MutableContext, previous *schedulepb.Schedule, enable bool) {
-	now := timestamppb.New(ctx.Now(s))
 	if s.GetVersioning() != schedulerpb.VERSIONING_STATE_ENABLED {
 		if !enable {
 			return
 		}
 		s.Versioning = schedulerpb.VERSIONING_STATE_ENABLED
-		s.addVersion(ctx, &schedulerpb.ScheduleVersion{CreateTime: now})
+		lastChange := util.MaxTime(s.Info.GetCreateTime().AsTime(), s.Info.GetUpdateTime().AsTime())
+		s.addVersion(ctx, &schedulerpb.ScheduleVersion{CreateTime: timestamppb.New(lastChange)})
 	}
 	if sameConfig(previous, s.GetSchedule(), tweakablesFromContext(ctx)) {
 		return
 	}
 	s.Versions[s.GetCurrentVersion()].Get(ctx).Content = versionConfig(previous)
-	s.addVersion(ctx, &schedulerpb.ScheduleVersion{CreateTime: now})
+	s.addVersion(ctx, &schedulerpb.ScheduleVersion{CreateTime: timestamppb.New(ctx.Now(s))})
 	s.trimPastVersions(ctx)
 }
 

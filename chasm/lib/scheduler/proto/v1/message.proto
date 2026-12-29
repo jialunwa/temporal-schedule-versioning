@@ -76,7 +76,9 @@ message ScheduleVersion {
   // Counts up from 1 and never goes back down.
   int64 version = 1;
 
-  // When this became the newest version.
+  // When this became the newest version. If the schedule opted in after it was
+  // created, version 1 has the time of the last update before that or, without
+  // one, the schedule's create time.
   google.protobuf.Timestamp create_time = 2;
 
   // Unset on the schedule's last config, because the schedule itself holds it.

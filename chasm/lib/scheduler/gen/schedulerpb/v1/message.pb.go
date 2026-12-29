@@ -312,7 +312,9 @@ type ScheduleVersion struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Counts up from 1 and never goes back down.
 	Version int64 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
-	// When this became the newest version.
+	// When this became the newest version. If the schedule opted in after it was
+	// created, version 1 has the time of the last update before that or, without
+	// one, the schedule's create time.
 	CreateTime *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=create_time,json=createTime,proto3" json:"create_time,omitempty"`
 	// Unset on the schedule's last config, because the schedule itself holds it.
 	// It's filled in when that config is replaced or the schedule is re-created.

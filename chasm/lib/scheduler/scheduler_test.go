@@ -1174,6 +1174,37 @@ func TestVersions_OptIn(t *testing.T) {
 	}
 }
 
+func TestVersions_OptInDatesExistingConfig(t *testing.T) {
+	t.Parallel()
+	const day = 24 * time.Hour
+	tests := []struct {
+		name          string
+		updateAfter   []time.Duration
+		expectedAfter time.Duration
+	}{
+		{name: "never updated", expectedAfter: 0},
+		{name: "updated twice", updateAfter: []time.Duration{day, day}, expectedAfter: 2 * day},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := newTestEnv(t, withSchedule(scheduleForVersions()))
+			created := env.TimeSource.Now()
+			for _, wait := range tc.updateAfter {
+				env.TimeSource.Advance(wait)
+				env.updateSchedule(scheduleForVersions(), false)
+			}
+			env.TimeSource.Advance(day)
+			env.updateSchedule(defaultSchedule(), true)
+
+			protorequire.ProtoSliceEqual(t, []*schedulerpb.ScheduleVersion{
+				configVersion(1, created.Add(tc.expectedAfter), scheduleForVersions()),
+				newestVersion(2, env.TimeSource.Now()),
+			}, storedVersions(env.Scheduler, env.ReadContext()))
+		})
+	}
+}
+
 func TestVersions_OptInAfterMigrationFromV1(t *testing.T) {
 	t.Parallel()
 	sched, ctx, env := setupMigratedSchedulerForTest(t, &schedulerpb.CreateFromMigrationStateRequest{
