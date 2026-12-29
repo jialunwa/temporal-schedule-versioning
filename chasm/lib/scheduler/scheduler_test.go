@@ -1249,14 +1249,13 @@ func TestVersions_AddedByConfigChange(t *testing.T) {
 			t.Parallel()
 			env := newTestEnv(t, withSchedule(scheduleForVersions()))
 			env.updateSchedule(scheduleForVersions(), true)
-			before := env.versionNodeTransitions()
 
 			changed := scheduleForVersions()
 			change(changed)
 			env.updateSchedule(changed, false)
+			env.updateSchedule(scheduleForVersions(), false)
 
-			env.requireConfigVersions(scheduleForVersions(), changed)
-			require.Equal(t, before["Versions#1"], env.versionNodeTransitions()["Versions#1"])
+			env.requireConfigVersions(scheduleForVersions(), changed, scheduleForVersions())
 		})
 	}
 }
@@ -1501,6 +1500,7 @@ func TestVersions_ReadBackAfterManyUpdates(t *testing.T) {
 		expected = append(expected, configVersion(int64(i+2), env.TimeSource.Now(), schedule))
 	}
 
+	expected[len(expected)-1].Content = nil
 	require.Equal(t, int64(121), env.Scheduler.GetCurrentVersion())
 	protorequire.ProtoSliceEqual(t, expected[len(expected)-11:], storedVersions(env.Scheduler, env.ReadContext()))
 }
@@ -1562,7 +1562,7 @@ func TestVersions_TrimAtExactSize(t *testing.T) {
 			t.Parallel()
 			env := newTestEnv(t, withSchedule(scheduleWithInput(time.Hour, 1000)))
 			env.updateSchedule(scheduleWithInput(time.Hour, 1000), true)
-			versionSize := proto.Size(storedVersions(env.Scheduler, env.ReadContext())[0])
+			versionSize := proto.Size(configVersion(1, env.TimeSource.Now(), scheduleWithInput(time.Hour, 1000)))
 			tweakables := scheduler.DefaultTweakables
 			tweakables.MaxPastVersionsBytes = 2*versionSize + tc.spare
 
@@ -1600,7 +1600,5 @@ func TestVersions_LoweredLimitAppliesToNextVersion(t *testing.T) {
 
 	update(scheduleWithInput(24*time.Hour, 1))
 	require.Equal(t, []int64{5, 6, 7}, versionNumbers(env.Scheduler))
-	after := env.versionNodeTransitions()
-	require.Equal(t, before["Versions#5"], after["Versions#5"])
-	require.Equal(t, before["Versions#6"], after["Versions#6"])
+	require.Equal(t, before["Versions#5"], env.versionNodeTransitions()["Versions#5"])
 }

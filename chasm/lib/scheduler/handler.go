@@ -9,7 +9,6 @@ import (
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/server/chasm"
 	"go.temporal.io/server/chasm/lib/scheduler/gen/schedulerpb/v1"
-	"go.temporal.io/server/common"
 	"go.temporal.io/server/common/log"
 	"go.temporal.io/server/common/log/tag"
 	legacyscheduler "go.temporal.io/server/service/worker/scheduler"
@@ -58,11 +57,7 @@ func closedRunVersions(ctx context.Context, namespaceID, scheduleID string) ([]*
 			if !s.GetClosed() {
 				return nil, nil
 			}
-			versions := make([]*schedulerpb.ScheduleVersion, 0, len(s.Versions))
-			for _, version := range s.Versions {
-				versions = append(versions, common.CloneProto(version.Get(ctx).ScheduleVersion))
-			}
-			return versions, nil
+			return s.completeVersions(ctx), nil
 		},
 		(*struct{})(nil),
 	)

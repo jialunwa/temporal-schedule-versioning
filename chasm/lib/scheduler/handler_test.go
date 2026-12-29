@@ -325,7 +325,7 @@ func TestHandler_UpdateSchedule_RetryAddsOneVersion(t *testing.T) {
 		require.NoError(t, err)
 	}
 	now := e.timeSource.Now()
-	e.requireVersions(t, configVersion(1, now, defaultSchedule()), configVersion(2, now, scheduleForVersions()))
+	e.requireVersions(t, configVersion(1, now, defaultSchedule()), newestVersion(2, now))
 }
 
 func TestHandler_DeleteSchedule_AddsOneMarker(t *testing.T) {
@@ -343,9 +343,32 @@ func TestHandler_DeleteSchedule_AddsOneMarker(t *testing.T) {
 	now := e.timeSource.Now()
 	e.requireVersions(t,
 		configVersion(1, now, defaultSchedule()),
-		configVersion(2, now, scheduleForVersions()),
+		newestVersion(2, now),
 		deleteMarker(3, now),
 	)
+
+	require.NoError(t, e.createSchedule("create-again", defaultSchedule(), true))
+	e.requireVersions(t,
+		configVersion(1, now, defaultSchedule()),
+		configVersion(2, now, scheduleForVersions()),
+		deleteMarker(3, now),
+		newestVersion(4, now),
+	)
+}
+
+func TestHandler_DeleteSchedule_DropsNoVersions(t *testing.T) {
+	t.Parallel()
+	e := newSchedulerTestEngine(t, defaultSchedule())
+	for i := range 12 {
+		_, err := scheduler.NewTestHandler(e.logger).UpdateSchedule(e.engineCtx,
+			updateScheduleRequest(scheduleWithInput(time.Hour+time.Duration(i)*time.Minute, 1), true))
+		require.NoError(t, err)
+	}
+	require.NoError(t, e.deleteSchedule())
+	require.NoError(t, e.readScheduler(func(s *scheduler.Scheduler, _ chasm.Context) error {
+		require.Equal(t, []int64{3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14}, versionNumbers(s))
+		return nil
+	}))
 }
 
 func TestHandler_DeleteSchedule_UnversionedAddsNoMarker(t *testing.T) {
@@ -429,9 +452,7 @@ func TestHandler_CreateSchedule_ContinuesVersions(t *testing.T) {
 					}
 					newest := tc.expected[len(tc.expected)-1]
 					require.Equal(t, newest, s.GetCurrentVersion())
-					protorequire.ProtoEqual(t,
-						configVersion(newest, e.timeSource.Now(), scheduleForVersions()),
-						s.Versions[newest].Get(ctx).ScheduleVersion)
+					protorequire.ProtoEqual(t, newestVersion(newest, e.timeSource.Now()), s.Versions[newest].Get(ctx).ScheduleVersion)
 					return nil
 				}))
 			}
@@ -448,5 +469,5 @@ func TestHandler_CreateSchedule_KeepsVersionsOfOpenSchedule(t *testing.T) {
 	var alreadyExists *serviceerror.AlreadyExists
 	require.ErrorAs(t, e.createSchedule("create-again", defaultSchedule(), true), &alreadyExists)
 	now := e.timeSource.Now()
-	e.requireVersions(t, configVersion(1, now, defaultSchedule()), configVersion(2, now, scheduleForVersions()))
+	e.requireVersions(t, configVersion(1, now, defaultSchedule()), newestVersion(2, now))
 }

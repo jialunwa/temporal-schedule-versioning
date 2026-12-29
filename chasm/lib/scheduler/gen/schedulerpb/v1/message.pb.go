@@ -314,6 +314,9 @@ type ScheduleVersion struct {
 	Version int64 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
 	// When this became the newest version.
 	CreateTime *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=create_time,json=createTime,proto3" json:"create_time,omitempty"`
+	// Unset on the schedule's last config, because the schedule itself holds it.
+	// It's filled in when that config is replaced or the schedule is re-created.
+	//
 	// Types that are valid to be assigned to Content:
 	//
 	//	*ScheduleVersion_Config

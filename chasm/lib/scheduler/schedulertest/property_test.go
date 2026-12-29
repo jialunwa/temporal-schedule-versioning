@@ -130,6 +130,7 @@ func drawSchedule(rt *rapid.T, start time.Time, idle time.Duration) *schedulepb.
 
 func checkVersionInvariants(rt *rapid.T, maxPastVersions int) func(*schedulertest.Driver) {
 	var previous int64
+	var previousConfig *schedulepb.Schedule
 	return func(d *schedulertest.Driver) {
 		rt.Helper()
 		d.ReadScheduler(func(s *scheduler.Scheduler, ctx chasm.Context) {
@@ -137,8 +138,6 @@ func checkVersionInvariants(rt *rapid.T, maxPastVersions int) func(*schedulertes
 			if current < previous {
 				rt.Fatalf("version went down from %d to %d", previous, current)
 			}
-			previous = current
-
 			var expected []int64
 			for number := max(1, current-int64(maxPastVersions)); number <= current; number++ {
 				expected = append(expected, number)
@@ -149,11 +148,17 @@ func checkVersionInvariants(rt *rapid.T, maxPastVersions int) func(*schedulertes
 			if current == 0 {
 				return
 			}
-			live := common.CloneProto(s.GetSchedule())
-			live.State = nil
-			if newest := s.Versions[current].Get(ctx).GetConfig(); !proto.Equal(live, newest) {
-				rt.Fatalf("version %d is %v, but the live config is %v", current, newest, live)
+			if newest := s.Versions[current].Get(ctx); newest.GetContent() != nil {
+				rt.Fatalf("newest version %d stores a second copy of the live config: %v", current, newest)
 			}
+			if current > previous && previous > 0 {
+				if past := s.Versions[previous].Get(ctx).GetConfig(); !proto.Equal(previousConfig, past) {
+					rt.Fatalf("version %d is %v, but its config was %v", previous, past, previousConfig)
+				}
+			}
+			previous = current
+			previousConfig = common.CloneProto(s.GetSchedule())
+			previousConfig.State = nil
 		})
 	}
 }

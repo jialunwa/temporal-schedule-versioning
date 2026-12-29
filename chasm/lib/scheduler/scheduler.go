@@ -301,7 +301,8 @@ func createSchedulerWithHistory(
 			sched.Versions[version.GetVersion()] = chasm.NewComponentField(ctx, &Version{ScheduleVersion: version})
 			sched.CurrentVersion = max(sched.GetCurrentVersion(), version.GetVersion())
 		}
-		sched.addConfigVersion(ctx, sched.GetSchedule())
+		sched.addVersion(ctx, &schedulerpb.ScheduleVersion{CreateTime: sched.Info.GetCreateTime()})
+		sched.trimPastVersions(ctx)
 	}
 
 	return sched, nil
@@ -858,6 +859,7 @@ func (s *Scheduler) Delete(
 	}
 	if s.GetVersioning() == schedulerpb.VERSIONING_STATE_ENABLED {
 		s.addVersion(ctx, &schedulerpb.ScheduleVersion{
+			CreateTime: timestamppb.New(ctx.Now(s)),
 			Content: &schedulerpb.ScheduleVersion_CloseMarker{
 				CloseMarker: &schedulerpb.CloseMarker{Kind: schedulerpb.CLOSE_KIND_DELETE},
 			},
@@ -963,32 +965,45 @@ func (s *Scheduler) Update(
 }
 
 func (s *Scheduler) recordConfigChange(ctx chasm.MutableContext, previous *schedulepb.Schedule, enable bool) {
+	now := timestamppb.New(ctx.Now(s))
 	if s.GetVersioning() != schedulerpb.VERSIONING_STATE_ENABLED {
 		if !enable {
 			return
 		}
 		s.Versioning = schedulerpb.VERSIONING_STATE_ENABLED
-		s.addConfigVersion(ctx, previous)
+		s.addVersion(ctx, &schedulerpb.ScheduleVersion{CreateTime: now})
 	}
-	if !sameConfig(previous, s.GetSchedule(), tweakablesFromContext(ctx)) {
-		s.addConfigVersion(ctx, s.GetSchedule())
+	if sameConfig(previous, s.GetSchedule(), tweakablesFromContext(ctx)) {
+		return
 	}
+	s.Versions[s.GetCurrentVersion()].Get(ctx).Content = versionConfig(previous)
+	s.addVersion(ctx, &schedulerpb.ScheduleVersion{CreateTime: now})
+	s.trimPastVersions(ctx)
 }
 
-func (s *Scheduler) addConfigVersion(ctx chasm.MutableContext, schedule *schedulepb.Schedule) {
+func versionConfig(schedule *schedulepb.Schedule) *schedulerpb.ScheduleVersion_Config {
 	config := common.CloneProto(schedule)
 	config.State = nil
-	s.addVersion(ctx, &schedulerpb.ScheduleVersion{
-		Content: &schedulerpb.ScheduleVersion_Config{Config: config},
-	})
+	return &schedulerpb.ScheduleVersion_Config{Config: config}
 }
 
 func (s *Scheduler) addVersion(ctx chasm.MutableContext, version *schedulerpb.ScheduleVersion) {
 	s.CurrentVersion++
 	version.Version = s.GetCurrentVersion()
-	version.CreateTime = timestamppb.New(ctx.Now(s))
 	s.Versions[s.GetCurrentVersion()] = chasm.NewComponentField(ctx, &Version{ScheduleVersion: version})
-	s.trimPastVersions(ctx)
+}
+
+// completeVersions returns the kept versions, each with its config or close marker.
+func (s *Scheduler) completeVersions(ctx chasm.Context) []*schedulerpb.ScheduleVersion {
+	versions := make([]*schedulerpb.ScheduleVersion, 0, len(s.Versions))
+	for _, field := range s.Versions {
+		version := common.CloneProto(field.Get(ctx).ScheduleVersion)
+		if version.GetContent() == nil {
+			version.Content = versionConfig(s.GetSchedule())
+		}
+		versions = append(versions, version)
+	}
+	return versions
 }
 
 func (s *Scheduler) trimPastVersions(ctx chasm.MutableContext) {
@@ -1003,7 +1018,7 @@ func (s *Scheduler) trimPastVersions(ctx chasm.MutableContext) {
 		past := field.Get(readOnlyContext{ctx})
 		count++
 		size += proto.Size(past.ScheduleVersion)
-		// The newest past config always stays, so a delete never loses the config it deleted.
+		// The newest past config always stays, so a re-create never loses the config that was deleted.
 		if keptConfig && (count > tweakables.MaxPastVersions || size > tweakables.MaxPastVersionsBytes) {
 			delete(s.Versions, number)
 			continue

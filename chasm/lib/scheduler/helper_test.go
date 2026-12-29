@@ -120,6 +120,10 @@ func configVersion(number int64, createTime time.Time, schedule *schedulepb.Sche
 	}
 }
 
+func newestVersion(number int64, createTime time.Time) *schedulerpb.ScheduleVersion {
+	return &schedulerpb.ScheduleVersion{Version: number, CreateTime: timestamppb.New(createTime)}
+}
+
 func versionNumbers(sched *scheduler.Scheduler) []int64 {
 	return slices.Sorted(maps.Keys(sched.Versions))
 }
@@ -509,6 +513,9 @@ func (e *testEnv) requireConfigVersions(configs ...*schedulepb.Schedule) {
 	var expected []*schedulerpb.ScheduleVersion
 	for i, config := range configs {
 		expected = append(expected, configVersion(int64(i+1), e.TimeSource.Now(), config))
+	}
+	if len(expected) > 0 {
+		expected[len(expected)-1].Content = nil
 	}
 	protorequire.ProtoSliceEqual(e.t, expected, storedVersions(e.Scheduler, e.ReadContext()))
 	require.Equal(e.t, int64(len(configs)), e.Scheduler.GetCurrentVersion())

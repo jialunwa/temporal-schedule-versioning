@@ -142,6 +142,10 @@ func configVersion(version int64, sched *schedulepb.Schedule) *schedulerpb.Sched
 	}
 }
 
+func newestVersion(version int64) *schedulerpb.ScheduleVersion {
+	return &schedulerpb.ScheduleVersion{Version: version}
+}
+
 func deleteMarkerVersion(version int64) *schedulerpb.ScheduleVersion {
 	return &schedulerpb.ScheduleVersion{
 		Version: version,
@@ -7853,15 +7857,13 @@ func (s *ScheduleCHASMSuite) TestVersions_ScheduleLife() {
 		})
 	}
 	first, second := weekdaysVersion(1, 9), weekdaysVersion(2, 10)
+	second.GetConfig().GetSpec().GetStructuredCalendar()[0].Comment = "later"
 
 	env.createSchedule(optIn, t, sid, weekdays("0 9 * * MON-FRI # morning"))
-	requireVersions(t, env.scheduleVersions(ctx, t, sid), first)
+	requireVersions(t, env.scheduleVersions(ctx, t, sid), newestVersion(1))
 
 	env.updateSchedule(ctx, t, sid, weekdays("0 10 * * MON-FRI # morning"))
-	requireVersions(t, env.scheduleVersions(ctx, t, sid), first, second)
-
-	env.updateSchedule(ctx, t, sid, weekdays("0 10 * * MON-FRI # later"))
-	requireVersions(t, env.scheduleVersions(ctx, t, sid), first, second)
+	requireVersions(t, env.scheduleVersions(ctx, t, sid), first, newestVersion(2))
 
 	for _, note := range []string{"one", "two"} {
 		require.NoError(t, env.SdkClient().ScheduleClient().GetHandle(ctx, sid).Update(ctx, sdkclient.ScheduleUpdateOptions{
@@ -7870,14 +7872,17 @@ func (s *ScheduleCHASMSuite) TestVersions_ScheduleLife() {
 				return &sdkclient.ScheduleUpdate{Schedule: &input.Description.Schedule}, nil
 			},
 		}))
-		requireVersions(t, env.scheduleVersions(ctx, t, sid), first, second)
+		requireVersions(t, env.scheduleVersions(ctx, t, sid), first, newestVersion(2))
 	}
 
+	env.updateSchedule(ctx, t, sid, weekdays("0 10 * * MON-FRI # later"))
+	requireVersions(t, env.scheduleVersions(ctx, t, sid), first, newestVersion(2))
+
 	env.deleteSchedule(ctx, t, sid)
-	requireVersions(t, env.scheduleVersions(ctx, t, sid), first, second, deleteMarkerVersion(3))
+	requireVersions(t, env.scheduleVersions(ctx, t, sid), first, newestVersion(2), deleteMarkerVersion(3))
 
 	env.createSchedule(optIn, t, sid, weekdays("0 9 * * MON-FRI # morning"))
-	requireVersions(t, env.scheduleVersions(ctx, t, sid), first, second, deleteMarkerVersion(3), weekdaysVersion(4, 9))
+	requireVersions(t, env.scheduleVersions(ctx, t, sid), first, second, deleteMarkerVersion(3), newestVersion(4))
 
 	env.deleteSchedule(ctx, t, sid)
 	env.createSchedule(ctx, t, sid, weekdays("0 9 * * MON-FRI # morning"))
@@ -7903,7 +7908,7 @@ func (s *ScheduleCHASMSuite) TestVersions_OptInByUpdate() {
 	env.CloseShard(env.NamespaceID().String(), sid)
 
 	env.updateSchedule(optIn, t, sid, daily)
-	requireVersions(t, env.scheduleVersions(ctx, t, sid), configVersion(1, hourly), configVersion(2, daily))
+	requireVersions(t, env.scheduleVersions(ctx, t, sid), configVersion(1, hourly), newestVersion(2))
 }
 
 func (s *ScheduleCHASMSuite) TestVersions_DescribeAndListMatchUnversioned() {
@@ -7988,10 +7993,10 @@ func (s *ScheduleCHASMSuite) TestVersions_ReadWithTdbg() {
 
 	env.createSchedule(ctx, t, sid, hourly)
 	env.updateSchedule(ctx, t, sid, daily)
-	requireVersions(t, shownVersions(), configVersion(1, hourly), configVersion(2, daily))
+	requireVersions(t, shownVersions(), configVersion(1, hourly), newestVersion(2))
 
 	env.deleteSchedule(ctx, t, sid)
-	requireVersions(t, shownVersions(), configVersion(2, daily), deleteMarkerVersion(3))
+	requireVersions(t, shownVersions(), configVersion(1, hourly), newestVersion(2), deleteMarkerVersion(3))
 }
 
 func (s *ScheduleCHASMSuite) TestVersions_ConcurrentUpdates() {
@@ -8025,10 +8030,16 @@ func (s *ScheduleCHASMSuite) TestVersions_ConcurrentUpdates() {
 	s.Join(&wg)
 	require.NoError(t, errors.Join(errs...))
 
+	description, err := env.FrontendClient().DescribeSchedule(ctx, &workflowservice.DescribeScheduleRequest{
+		Namespace:  env.Namespace().String(),
+		ScheduleId: sid,
+	})
+	require.NoError(t, err)
 	var numbers, hours []int64
 	for _, version := range env.scheduleVersions(ctx, t, sid) {
+		config := cmp.Or(version.GetConfig(), description.GetSchedule())
 		numbers = append(numbers, version.GetVersion())
-		hours = append(hours, int64(version.GetConfig().GetSpec().GetInterval()[0].GetInterval().AsDuration()/time.Hour))
+		hours = append(hours, int64(config.GetSpec().GetInterval()[0].GetInterval().AsDuration()/time.Hour))
 	}
 	require.ElementsMatch(t, expected, numbers)
 	require.ElementsMatch(t, expected, hours)
@@ -8208,8 +8219,8 @@ func (s *ScheduleCHASMSuite) TestVersions_Scale() {
 		{"DefaultLimits/100KiB", versioningContextFactory, defaultLimits, 100, updates, 11},
 		{"DefaultLimits/1900KiB", versioningContextFactory, defaultLimits, 1900, updates, 2},
 		{"LargeLimits/0KiB", versioningContextFactory, largeLimits, 0, updates, updates + 1},
-		{"LargeLimits/100KiB", versioningContextFactory, largeLimits, 100, 80, 81},
-		{"LargeLimits/1900KiB", versioningContextFactory, largeLimits, 1900, 3, 4},
+		{"LargeLimits/100KiB", versioningContextFactory, largeLimits, 100, 81, 82},
+		{"LargeLimits/1900KiB", versioningContextFactory, largeLimits, 1900, 4, 5},
 		{"Unversioned/0KiB", chasmContextFactory, defaultLimits, 0, updates, 0},
 		{"Unversioned/100KiB", chasmContextFactory, defaultLimits, 100, updates, 0},
 		{"Unversioned/1900KiB", chasmContextFactory, defaultLimits, 1900, updates, 0},

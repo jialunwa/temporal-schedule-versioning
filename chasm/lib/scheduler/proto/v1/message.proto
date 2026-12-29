@@ -79,6 +79,8 @@ message ScheduleVersion {
   // When this became the newest version.
   google.protobuf.Timestamp create_time = 2;
 
+  // Unset on the schedule's last config, because the schedule itself holds it.
+  // It's filled in when that config is replaced or the schedule is re-created.
   oneof content {
     // The schedule's spec, action and policies. Its state is always unset.
     temporal.api.schedule.v1.Schedule config = 3;
