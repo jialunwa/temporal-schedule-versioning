@@ -1136,6 +1136,8 @@ func TestVersions_OptIn(t *testing.T) {
 	t.Parallel()
 	changed := scheduleForVersions()
 	changed.Spec.Jitter = durationpb.New(time.Second)
+	paused := scheduleForVersions()
+	paused.State.Paused, paused.State.Notes = true, "note"
 
 	tests := []struct {
 		name             string
@@ -1154,10 +1156,10 @@ func TestVersions_OptIn(t *testing.T) {
 			expected:         []*schedulepb.Schedule{scheduleForVersions()},
 		},
 		{
-			name:             "requested with a change",
-			update:           changed,
+			name:             "requested with a pause and a note",
+			update:           paused,
 			enableVersioning: true,
-			expected:         []*schedulepb.Schedule{scheduleForVersions(), changed},
+			expected:         []*schedulepb.Schedule{scheduleForVersions()},
 		},
 	}
 	for _, tc := range tests {
@@ -1172,6 +1174,35 @@ func TestVersions_OptIn(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestVersions_OptInRejectsConfigChange(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	req := updateScheduleRequest(scheduleForVersions(), true)
+	fields := map[string]*commonpb.Payload{"key": payload.EncodeString("value")}
+	req.FrontendRequest.Memo = &commonpb.Memo{Fields: fields}
+	req.FrontendRequest.SearchAttributes = &commonpb.SearchAttributes{IndexedFields: fields}
+	before := common.CloneProto(env.Scheduler.SchedulerState)
+
+	_, err := env.Scheduler.Update(env.MutableContext(), req)
+	require.ErrorIs(t, err, scheduler.ErrMixedVersioningUpdate)
+	require.NoError(t, env.CloseTransaction())
+
+	protorequire.ProtoEqual(t, before, env.Scheduler.SchedulerState)
+	env.requireConfigVersions()
+	visibility := env.Scheduler.Visibility.Get(env.ReadContext())
+	require.Empty(t, visibility.CustomMemo(env.ReadContext()))
+	require.Empty(t, visibility.CustomSearchAttributes(env.ReadContext()))
+}
+
+func TestVersions_OptInWithoutPolicies(t *testing.T) {
+	t.Parallel()
+	schedule := defaultSchedule()
+	schedule.Policies = nil
+	env := newTestEnv(t, withSchedule(common.CloneProto(schedule)))
+	env.updateSchedule(schedule, true)
+	env.requireConfigVersions(schedule)
 }
 
 func TestVersions_OptInDatesExistingConfig(t *testing.T) {
@@ -1195,11 +1226,10 @@ func TestVersions_OptInDatesExistingConfig(t *testing.T) {
 				env.updateSchedule(scheduleForVersions(), false)
 			}
 			env.TimeSource.Advance(day)
-			env.updateSchedule(defaultSchedule(), true)
+			env.updateSchedule(scheduleForVersions(), true)
 
 			protorequire.ProtoSliceEqual(t, []*schedulerpb.ScheduleVersion{
-				configVersion(1, created.Add(tc.expectedAfter), scheduleForVersions()),
-				newestVersion(2, env.TimeSource.Now()),
+				newestVersion(1, created.Add(tc.expectedAfter)),
 			}, storedVersions(env.Scheduler, env.ReadContext()))
 		})
 	}
@@ -1222,10 +1252,10 @@ func TestVersions_OptInAfterMigrationFromV1(t *testing.T) {
 		},
 	}, func(*scheduler.Scheduler, chasm.MutableContext) {})
 
-	_, err := sched.Update(ctx, updateScheduleRequest(scheduleForVersions(), true))
+	_, err := sched.Update(ctx, updateScheduleRequest(defaultSchedule(), true))
 	require.NoError(t, err)
 	require.NoError(t, env.CloseTransaction())
-	env.requireConfigVersions(defaultSchedule(), scheduleForVersions())
+	env.requireConfigVersions(defaultSchedule())
 }
 
 func TestVersions_AddedByConfigChange(t *testing.T) {
@@ -1523,6 +1553,7 @@ func scheduleWithInput(interval time.Duration, inputSize int) *schedulepb.Schedu
 func TestVersions_ReadBackAfterManyUpdates(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
+	env.updateSchedule(defaultSchedule(), true)
 	var expected []*schedulerpb.ScheduleVersion
 	for i := range 120 {
 		env.TimeSource.Advance(time.Second)
@@ -1613,6 +1644,7 @@ func TestVersions_TrimAtExactSize(t *testing.T) {
 func TestVersions_LoweredLimitAppliesToNextVersion(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
+	env.updateSchedule(defaultSchedule(), true)
 	for i := range 5 {
 		env.updateSchedule(scheduleWithInput(time.Hour+time.Duration(i)*time.Minute, 1), true)
 	}

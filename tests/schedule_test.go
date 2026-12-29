@@ -7908,7 +7908,13 @@ func (s *ScheduleCHASMSuite) TestVersions_OptInByUpdate() {
 	// The next request loads the schedule from the database.
 	env.CloseShard(env.NamespaceID().String(), sid)
 
-	env.updateSchedule(optIn, t, sid, daily)
+	_, err := env.FrontendClient().UpdateSchedule(optIn, env.updateScheduleRequest(sid, daily))
+	require.ErrorAs(t, err, new(*serviceerror.InvalidArgument))
+	requireVersions(t, env.scheduleVersions(ctx, t, sid))
+
+	env.updateSchedule(optIn, t, sid, hourly)
+	requireVersions(t, env.scheduleVersions(ctx, t, sid), newestVersion(1))
+	env.updateSchedule(ctx, t, sid, daily)
 	requireVersions(t, env.scheduleVersions(ctx, t, sid), configVersion(1, hourly), newestVersion(2))
 }
 

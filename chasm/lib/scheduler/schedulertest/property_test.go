@@ -1,6 +1,7 @@
 package schedulertest_test
 
 import (
+	"errors"
 	"maps"
 	"slices"
 	"testing"
@@ -53,7 +54,7 @@ func TestSchedulerProperties(t *testing.T) {
 			// Bias toward stepping; pure steps let InvokerExecuteTask lag behind generator and idle tasks.
 			op := rapid.SampledFrom([]string{
 				"step", "step", "pure", "pure", "sideEffect", "complete",
-				"pause", "unpause", "trigger", "update",
+				"pause", "unpause", "trigger", "update", "turnVersioningOn",
 			}).Draw(rt, "op")
 
 			switch op {
@@ -72,12 +73,25 @@ func TestSchedulerProperties(t *testing.T) {
 			case "trigger":
 				_ = d.TriggerImmediately()
 			case "update":
-				_ = d.Update(drawSchedule(rt, d.Now(), idle))
+				requireUpdatedOrClosed(rt, d.Update(drawSchedule(rt, d.Now(), idle), false))
+			case "turnVersioningOn":
+				var live *schedulepb.Schedule
+				d.ReadScheduler(func(s *scheduler.Scheduler, _ chasm.Context) {
+					live = common.CloneProto(s.GetSchedule())
+				})
+				requireUpdatedOrClosed(rt, d.Update(live, true))
 			default:
 				rt.Fatalf("unhandled op %q", op)
 			}
 		}
 	})
+}
+
+func requireUpdatedOrClosed(rt *rapid.T, err error) {
+	rt.Helper()
+	if err != nil && !errors.Is(err, scheduler.ErrClosed) {
+		rt.Fatalf("update failed: %v", err)
+	}
 }
 
 func drawSchedule(rt *rapid.T, start time.Time, idle time.Duration) *schedulepb.Schedule {

@@ -656,8 +656,8 @@ func (d *Driver) Patch(patch *schedulepb.SchedulePatch) error {
 	return err
 }
 
-// Update replaces the schedule and opts it into versioning.
-func (d *Driver) Update(schedule *schedulepb.Schedule) error {
+// Update replaces the schedule, and turns versioning on if enableVersioning is set.
+func (d *Driver) Update(schedule *schedulepb.Schedule, enableVersioning bool) error {
 	d.T.Helper()
 	engineCtx := chasm.NewEngineContext(context.Background(), d.Engine)
 	_, err := d.Engine.UpdateComponent(engineCtx, d.ref, func(mctx chasm.MutableContext, c chasm.Component) error {
@@ -672,7 +672,7 @@ func (d *Driver) Update(schedule *schedulepb.Schedule) error {
 				ScheduleId: ScheduleID,
 				Schedule:   schedule,
 			},
-			EnableVersioning: true,
+			EnableVersioning: enableVersioning,
 		})
 		return uerr
 	})

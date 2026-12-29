@@ -28,7 +28,8 @@ message UpdateScheduleRequest {
 
   temporal.api.workflowservice.v1.UpdateScheduleRequest frontend_request = 2;
 
-  // Turns versioning on if it is off. False never turns it off.
+  // Turns versioning on if it is off. The update is rejected if it also changes
+  // the schedule's spec, action or policies. False never turns versioning off.
   bool enable_versioning = 3;
 }
 

@@ -135,7 +135,8 @@ type UpdateScheduleRequest struct {
 	// Internal namespace ID (UUID).
 	NamespaceId     string                    `protobuf:"bytes,1,opt,name=namespace_id,json=namespaceId,proto3" json:"namespace_id,omitempty"`
 	FrontendRequest *v1.UpdateScheduleRequest `protobuf:"bytes,2,opt,name=frontend_request,json=frontendRequest,proto3" json:"frontend_request,omitempty"`
-	// Turns versioning on if it is off. False never turns it off.
+	// Turns versioning on if it is off. The update is rejected if it also changes
+	// the schedule's spec, action or policies. False never turns versioning off.
 	EnableVersioning bool `protobuf:"varint,3,opt,name=enable_versioning,json=enableVersioning,proto3" json:"enable_versioning,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache

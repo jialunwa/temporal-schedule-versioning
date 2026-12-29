@@ -110,6 +110,7 @@ const (
 
 var (
 	ErrConflictTokenMismatch = serviceerror.NewFailedPrecondition("mismatched conflict token")
+	ErrMixedVersioningUpdate = serviceerror.NewInvalidArgument("versioning and the spec, action or policies can't change in the same update")
 	ErrClosed                = serviceerror.NewFailedPrecondition("schedule closed")
 	ErrTooManyBackfillers    = serviceerror.NewFailedPrecondition("too many concurrent backfillers")
 	ErrInvalidQuery          = serviceerror.NewInvalidArgument("missing or invalid query")
@@ -928,6 +929,10 @@ func (s *Scheduler) Update(
 	if !s.validateConflictToken(req.FrontendRequest.ConflictToken) {
 		return nil, ErrConflictTokenMismatch
 	}
+	turnsVersioningOn := req.GetEnableVersioning() && s.GetVersioning() != schedulerpb.VERSIONING_STATE_ENABLED
+	if turnsVersioningOn && !sameConfig(s.GetSchedule(), req.GetFrontendRequest().GetSchedule(), tweakablesFromContext(ctx)) {
+		return nil, ErrMixedVersioningUpdate
+	}
 	// Update custom search attributes.
 	if req.FrontendRequest.GetSearchAttributes() != nil {
 		// To preserve compatibility with V1 scheduler, we do a full replacement
@@ -950,7 +955,11 @@ func (s *Scheduler) Update(
 	previous := s.GetSchedule()
 	s.Schedule = req.FrontendRequest.Schedule
 	s.setNullableFields()
-	s.recordConfigChange(ctx, previous, req.GetEnableVersioning())
+	if turnsVersioningOn {
+		s.turnVersioningOn(ctx)
+	} else {
+		s.recordConfigChange(ctx, previous)
+	}
 
 	s.Info.UpdateTime = timestamppb.New(ctx.Now(s))
 	s.updateConflictToken()
@@ -964,16 +973,15 @@ func (s *Scheduler) Update(
 	}, nil
 }
 
-func (s *Scheduler) recordConfigChange(ctx chasm.MutableContext, previous *schedulepb.Schedule, enable bool) {
-	if s.GetVersioning() != schedulerpb.VERSIONING_STATE_ENABLED {
-		if !enable {
-			return
-		}
-		s.Versioning = schedulerpb.VERSIONING_STATE_ENABLED
-		lastChange := util.MaxTime(s.Info.GetCreateTime().AsTime(), s.Info.GetUpdateTime().AsTime())
-		s.addVersion(ctx, &schedulerpb.ScheduleVersion{CreateTime: timestamppb.New(lastChange)})
-	}
-	if sameConfig(previous, s.GetSchedule(), tweakablesFromContext(ctx)) {
+func (s *Scheduler) turnVersioningOn(ctx chasm.MutableContext) {
+	s.Versioning = schedulerpb.VERSIONING_STATE_ENABLED
+	lastChange := util.MaxTime(s.Info.GetCreateTime().AsTime(), s.Info.GetUpdateTime().AsTime())
+	s.addVersion(ctx, &schedulerpb.ScheduleVersion{CreateTime: timestamppb.New(lastChange)})
+}
+
+func (s *Scheduler) recordConfigChange(ctx chasm.MutableContext, previous *schedulepb.Schedule) {
+	if s.GetVersioning() != schedulerpb.VERSIONING_STATE_ENABLED ||
+		sameConfig(previous, s.GetSchedule(), tweakablesFromContext(ctx)) {
 		return
 	}
 	s.Versions[s.GetCurrentVersion()].Get(ctx).Content = versionConfig(previous)

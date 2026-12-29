@@ -436,7 +436,8 @@ func TestExecuteTask_MarksRunWithVersion(t *testing.T) {
 				t.Run(fmt.Sprintf("%s/manual=%t/versioned=%t", policyName, manual, versioned), func(t *testing.T) {
 					t.Parallel()
 					env := newInvokerExecuteTestEnv(t)
-					env.updateSchedule(scheduleForVersions(), versioned)
+					env.updateSchedule(defaultSchedule(), versioned)
+					env.updateSchedule(scheduleForVersions(), false)
 
 					expectedMemo := &commonpb.Memo{Fields: map[string]*commonpb.Payload{"user-memo": payload.EncodeString("value")}}
 					if versioned {
@@ -475,7 +476,8 @@ func TestExecuteTask_MarksRunWithVersion(t *testing.T) {
 func TestExecuteTask_RetryAfterConfigChangeCarriesNewVersion(t *testing.T) {
 	t.Parallel()
 	env := newInvokerExecuteTestEnv(t)
-	env.updateSchedule(scheduleWithInput(defaultInterval, 1), true)
+	env.updateSchedule(defaultSchedule(), true)
+	env.updateSchedule(scheduleWithInput(defaultInterval, 1), false)
 
 	var requests []*workflowservice.StartWorkflowExecutionRequest
 	env.mockFrontendClient.EXPECT().

@@ -29,6 +29,9 @@ type readOnlyContext struct {
 }
 
 func fillConfigDefaults(schedule *schedulepb.Schedule, tweakables Tweakables) {
+	if schedule.GetPolicies() == nil {
+		schedule.Policies = &schedulepb.SchedulePolicies{}
+	}
 	schedule.Policies.OverlapPolicy = internal.ResolveOverlapPolicy(
 		enumspb.SCHEDULE_OVERLAP_POLICY_UNSPECIFIED,
 		schedule.GetPolicies().GetOverlapPolicy(),
