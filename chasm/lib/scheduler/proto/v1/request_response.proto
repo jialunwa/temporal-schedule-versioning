@@ -13,7 +13,8 @@ message CreateScheduleRequest {
 
   temporal.api.workflowservice.v1.CreateScheduleRequest frontend_request = 2;
 
-  // Turns versioning on for the new schedule.
+  // Turns versioning on for the new schedule. If the closed schedule with the
+  // same ID had versioning, the new one has it whether or not this is set.
   bool enable_versioning = 3;
 }
 

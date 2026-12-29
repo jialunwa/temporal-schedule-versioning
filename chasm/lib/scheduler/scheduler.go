@@ -295,7 +295,7 @@ func createSchedulerWithHistory(
 	}
 	visibility.MergeCustomMemo(ctx, req.FrontendRequest.GetMemo().GetFields())
 
-	if req.GetEnableVersioning() {
+	if req.GetEnableVersioning() || len(history) > 0 {
 		sched.Versioning = schedulerpb.VERSIONING_STATE_ENABLED
 		for _, version := range history {
 			sched.Versions[version.GetVersion()] = chasm.NewComponentField(ctx, &Version{ScheduleVersion: version})

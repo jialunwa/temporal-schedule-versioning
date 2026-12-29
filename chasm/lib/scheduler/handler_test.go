@@ -429,8 +429,13 @@ func TestHandler_CreateSchedule_ContinuesVersions(t *testing.T) {
 			expected:         []int64{1},
 		},
 		{
-			name:   "without the opt-in",
-			before: []func(*testing.T, *schedulerTestEngine){optInWithUpdates(1), deleteSchedule},
+			name:     "without the opt-in",
+			before:   []func(*testing.T, *schedulerTestEngine){optInWithUpdates(1), deleteSchedule},
+			expected: []int64{1, 2, 3, 4},
+		},
+		{
+			name:   "without the opt-in after an unversioned schedule",
+			before: []func(*testing.T, *schedulerTestEngine){deleteSchedule},
 		},
 	}
 	for _, tc := range tests {
@@ -446,10 +451,12 @@ func TestHandler_CreateSchedule_ContinuesVersions(t *testing.T) {
 				require.NoError(t, e.readScheduler(func(s *scheduler.Scheduler, ctx chasm.Context) error {
 					require.False(t, s.GetClosed())
 					require.Equal(t, tc.expected, versionNumbers(s))
-					if !tc.enableVersioning {
+					if len(tc.expected) == 0 {
+						require.Equal(t, schedulerpb.VERSIONING_STATE_UNSPECIFIED, s.GetVersioning())
 						require.Zero(t, s.GetCurrentVersion())
 						return nil
 					}
+					require.Equal(t, schedulerpb.VERSIONING_STATE_ENABLED, s.GetVersioning())
 					newest := tc.expected[len(tc.expected)-1]
 					require.Equal(t, newest, s.GetCurrentVersion())
 					protorequire.ProtoEqual(t, newestVersion(newest, e.timeSource.Now()), s.Versions[newest].Get(ctx).ScheduleVersion)

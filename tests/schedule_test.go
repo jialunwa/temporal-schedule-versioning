@@ -7886,7 +7886,8 @@ func (s *ScheduleCHASMSuite) TestVersions_ScheduleLife() {
 
 	env.deleteSchedule(ctx, t, sid)
 	env.createSchedule(ctx, t, sid, weekdays("0 9 * * MON-FRI # morning"))
-	requireVersions(t, env.scheduleVersions(ctx, t, sid))
+	requireVersions(t, env.scheduleVersions(ctx, t, sid),
+		first, second, deleteMarkerVersion(3), weekdaysVersion(4, 9), deleteMarkerVersion(5), newestVersion(6))
 }
 
 func (s *ScheduleCHASMSuite) TestVersions_OptInByUpdate() {

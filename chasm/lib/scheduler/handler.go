@@ -97,11 +97,9 @@ func closeOwnSentinel(ctx context.Context, namespaceID, scheduleID, runID string
 func (h *handler) CreateSchedule(ctx context.Context, req *schedulerpb.CreateScheduleRequest) (resp *schedulerpb.CreateScheduleResponse, err error) {
 	defer log.CapturePanic(h.logger, &err)
 
-	var history []*schedulerpb.ScheduleVersion
-	if req.GetEnableVersioning() {
-		if history, err = closedRunVersions(ctx, req.GetNamespaceId(), req.GetFrontendRequest().GetScheduleId()); err != nil {
-			return nil, err
-		}
+	history, err := closedRunVersions(ctx, req.GetNamespaceId(), req.GetFrontendRequest().GetScheduleId())
+	if err != nil {
+		return nil, err
 	}
 
 	requestID := req.FrontendRequest.RequestId

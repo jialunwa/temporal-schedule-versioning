@@ -28,7 +28,8 @@ type CreateScheduleRequest struct {
 	// Internal namespace ID (UUID).
 	NamespaceId     string                    `protobuf:"bytes,1,opt,name=namespace_id,json=namespaceId,proto3" json:"namespace_id,omitempty"`
 	FrontendRequest *v1.CreateScheduleRequest `protobuf:"bytes,2,opt,name=frontend_request,json=frontendRequest,proto3" json:"frontend_request,omitempty"`
-	// Turns versioning on for the new schedule.
+	// Turns versioning on for the new schedule. If the closed schedule with the
+	// same ID had versioning, the new one has it whether or not this is set.
 	EnableVersioning bool `protobuf:"varint,3,opt,name=enable_versioning,json=enableVersioning,proto3" json:"enable_versioning,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
