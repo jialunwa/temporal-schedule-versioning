@@ -165,3 +165,13 @@ func (s *chasmScheduleVersionsSuite) TestVersionsContinueAfterFailover() {
 	s.createSchedule(ctx, 1, ns, sid, 5)
 	s.requireVersions(ctx, 1, ns, sid, "1h0m0s", "2h0m0s", "3h0m0s", "4h0m0s", "deleted", "newest")
 }
+
+func (s *chasmScheduleVersionsSuite) TestOptInThroughStandby() {
+	ctx, cancel := context.WithTimeout(s.T().Context(), time.Minute)
+	defer cancel()
+	ns := s.createGlobalNamespace()
+	const sid = "versions-standby-opt-in"
+
+	s.createSchedule(optInToVersioning(ctx), 1, ns, sid, 1)
+	s.requireVersions(ctx, 0, ns, sid, "newest")
+}

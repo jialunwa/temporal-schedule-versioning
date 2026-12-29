@@ -42,6 +42,7 @@ var (
 		PrincipalTypeHeaderName,
 		PrincipalNameHeaderName,
 		PrincipalAuthContextHeaderName,
+		ExperimentHeaderName,
 	}
 
 	// principalHeaders together describe one principal, so they are always set, stripped, and propagated as a unit.
