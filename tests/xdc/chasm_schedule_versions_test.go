@@ -189,7 +189,10 @@ func (s *chasmScheduleVersionsSuite) TestSuspendThroughStandby() {
 	const sid = "versions-standby-suspend"
 
 	s.createSchedule(withVersioning(ctx, "enable"), 0, ns, sid, 1)
-	s.updateSchedule(withVersioning(ctx, "suspend"), 1, ns, sid, 1)
+	_, err := s.clusters[1].FrontendClient().PatchSchedule(withVersioning(ctx, "suspend"), &workflowservice.PatchScheduleRequest{
+		Namespace: ns, ScheduleId: sid, Patch: &schedulepb.SchedulePatch{},
+	})
+	s.Require().NoError(err)
 	s.requireVersions(ctx, 0, ns, sid, "newest", "suspended")
 
 	s.failover(ns, 0, s.clusters[1].ClusterName(), 2)

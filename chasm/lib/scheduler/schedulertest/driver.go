@@ -23,7 +23,6 @@ import (
 	"go.temporal.io/server/chasm/chasmtest"
 	"go.temporal.io/server/chasm/lib/scheduler"
 	schedulerpb "go.temporal.io/server/chasm/lib/scheduler/gen/schedulerpb/v1"
-	"go.temporal.io/server/common"
 	"go.temporal.io/server/common/clock"
 	"go.temporal.io/server/common/log"
 	"go.temporal.io/server/common/metrics"
@@ -635,61 +634,51 @@ func (d *Driver) HasPendingTask() bool {
 // runs so invariants are checked at the new settled state.
 func (d *Driver) Patch(patch *schedulepb.SchedulePatch) error {
 	d.T.Helper()
-	engineCtx := chasm.NewEngineContext(context.Background(), d.Engine)
-	_, err := d.Engine.UpdateComponent(engineCtx, d.ref, func(mctx chasm.MutableContext, c chasm.Component) error {
-		s, ok := c.(*scheduler.Scheduler)
-		if !ok {
-			return fmt.Errorf("root component is %T, want *scheduler.Scheduler", c)
-		}
-		_, perr := s.Patch(mctx, &schedulerpb.PatchScheduleRequest{
-			NamespaceId: NamespaceID,
-			FrontendRequest: &workflowservice.PatchScheduleRequest{
-				Namespace:  Namespace,
-				ScheduleId: ScheduleID,
-				Patch:      patch,
-			},
-		})
-		return perr
-	})
-	if err == nil && d.AfterStep != nil {
-		d.AfterStep(d)
-	}
-	return err
-}
-
-func (d *Driver) Update(schedule *schedulepb.Schedule) error {
-	d.T.Helper()
-	return d.update(&schedulerpb.UpdateScheduleRequest{
-		FrontendRequest: &workflowservice.UpdateScheduleRequest{Schedule: schedule},
+	return d.patch(&schedulerpb.PatchScheduleRequest{
+		NamespaceId: NamespaceID,
+		FrontendRequest: &workflowservice.PatchScheduleRequest{
+			Namespace:  Namespace,
+			ScheduleId: ScheduleID,
+			Patch:      patch,
+		},
 	})
 }
 
 func (d *Driver) TurnVersioningOn() error {
 	d.T.Helper()
-	return d.update(&schedulerpb.UpdateScheduleRequest{
-		FrontendRequest:  &workflowservice.UpdateScheduleRequest{Schedule: d.schedule()},
+	return d.patch(&schedulerpb.PatchScheduleRequest{
+		FrontendRequest:  &workflowservice.PatchScheduleRequest{Patch: &schedulepb.SchedulePatch{}},
 		EnableVersioning: true,
 	})
 }
 
 func (d *Driver) SuspendVersioning() error {
 	d.T.Helper()
-	return d.update(&schedulerpb.UpdateScheduleRequest{
-		FrontendRequest:   &workflowservice.UpdateScheduleRequest{Schedule: d.schedule()},
+	return d.patch(&schedulerpb.PatchScheduleRequest{
+		FrontendRequest:   &workflowservice.PatchScheduleRequest{Patch: &schedulepb.SchedulePatch{}},
 		SuspendVersioning: true,
 	})
 }
 
-func (d *Driver) schedule() *schedulepb.Schedule {
+func (d *Driver) patch(req *schedulerpb.PatchScheduleRequest) error {
 	d.T.Helper()
-	var schedule *schedulepb.Schedule
-	d.ReadScheduler(func(s *scheduler.Scheduler, _ chasm.Context) {
-		schedule = common.CloneProto(s.GetSchedule())
+	return d.updateScheduler(func(s *scheduler.Scheduler, ctx chasm.MutableContext) error {
+		_, err := s.Patch(ctx, req)
+		return err
 	})
-	return schedule
 }
 
-func (d *Driver) update(req *schedulerpb.UpdateScheduleRequest) error {
+func (d *Driver) Update(schedule *schedulepb.Schedule) error {
+	d.T.Helper()
+	return d.updateScheduler(func(s *scheduler.Scheduler, ctx chasm.MutableContext) error {
+		_, err := s.Update(ctx, &schedulerpb.UpdateScheduleRequest{
+			FrontendRequest: &workflowservice.UpdateScheduleRequest{Schedule: schedule},
+		})
+		return err
+	})
+}
+
+func (d *Driver) updateScheduler(update func(*scheduler.Scheduler, chasm.MutableContext) error) error {
 	d.T.Helper()
 	engineCtx := chasm.NewEngineContext(context.Background(), d.Engine)
 	_, err := d.Engine.UpdateComponent(engineCtx, d.ref, func(mctx chasm.MutableContext, c chasm.Component) error {
@@ -697,8 +686,7 @@ func (d *Driver) update(req *schedulerpb.UpdateScheduleRequest) error {
 		if !ok {
 			return fmt.Errorf("root component is %T, want *scheduler.Scheduler", c)
 		}
-		_, uerr := s.Update(mctx, req)
-		return uerr
+		return update(s, mctx)
 	})
 	if err == nil && d.AfterStep != nil {
 		d.AfterStep(d)

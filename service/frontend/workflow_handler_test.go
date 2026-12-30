@@ -7110,14 +7110,14 @@ func (s *WorkflowHandlerSuite) TestUpdateSchedule_ValidationAndErrors() {
 	})
 }
 
-type scheduleUpdateRecorder struct {
+type schedulePatchRecorder struct {
 	schedulerpb.SchedulerServiceClient
-	requests []*schedulerpb.UpdateScheduleRequest
+	requests []*schedulerpb.PatchScheduleRequest
 }
 
-func (r *scheduleUpdateRecorder) UpdateSchedule(_ context.Context, request *schedulerpb.UpdateScheduleRequest, _ ...grpc.CallOption) (*schedulerpb.UpdateScheduleResponse, error) {
+func (r *schedulePatchRecorder) PatchSchedule(_ context.Context, request *schedulerpb.PatchScheduleRequest, _ ...grpc.CallOption) (*schedulerpb.PatchScheduleResponse, error) {
 	r.requests = append(r.requests, request)
-	return &schedulerpb.UpdateScheduleResponse{}, nil
+	return &schedulerpb.PatchScheduleResponse{}, nil
 }
 
 func (s *WorkflowHandlerSuite) TestScheduleVersioningHeader() {
@@ -7137,15 +7137,13 @@ func (s *WorkflowHandlerSuite) TestScheduleVersioningHeader() {
 	}
 	update := func(ctx context.Context) error {
 		_, err := wh.UpdateSchedule(ctx, &workflowservice.UpdateScheduleRequest{
-			Namespace:  s.testNamespace.String(),
-			ScheduleId: "test-schedule",
-			Schedule: &schedulepb.Schedule{Action: &schedulepb.ScheduleAction{
-				Action: &schedulepb.ScheduleAction_StartWorkflow{StartWorkflow: &workflowpb.NewWorkflowExecutionInfo{
-					WorkflowId:   "test-workflow",
-					WorkflowType: &commonpb.WorkflowType{Name: "test-type"},
-					TaskQueue:    &taskqueuepb.TaskQueue{Name: "test-queue"},
-				}},
-			}},
+			Namespace: s.testNamespace.String(), ScheduleId: "test-schedule",
+		})
+		return err
+	}
+	patch := func(ctx context.Context) error {
+		_, err := wh.PatchSchedule(ctx, &workflowservice.PatchScheduleRequest{
+			Namespace: s.testNamespace.String(), ScheduleId: "test-schedule", Patch: &schedulepb.SchedulePatch{},
 		})
 		return err
 	}
@@ -7174,13 +7172,16 @@ func (s *WorkflowHandlerSuite) TestScheduleVersioningHeader() {
 		{name: "delete with suspend", call: deleteSchedule, headers: suspend, expectedErr: errChangeVersioningOnDelete},
 		{name: "delete with an unknown value", call: deleteSchedule, headers: unknown, expectedErr: errInvalidScheduleVersioning},
 		{name: "update with an unknown value", call: update, headers: unknown, expectedErr: errInvalidScheduleVersioning},
-		{name: "update with suspend", call: update, headers: suspend, expectedSuspend: true},
-		{name: "update with enable", call: update, headers: enable, expectedEnable: true},
-		{name: "update with the experiment only", call: update, headers: experiment},
+		{name: "update with enable", call: update, headers: enable, expectedErr: errChangeVersioningOnUpdate},
+		{name: "update with suspend", call: update, headers: suspend, expectedErr: errChangeVersioningOnUpdate},
+		{name: "patch with an unknown value", call: patch, headers: unknown, expectedErr: errInvalidScheduleVersioning},
+		{name: "patch with suspend", call: patch, headers: suspend, expectedSuspend: true},
+		{name: "patch with enable", call: patch, headers: enable, expectedEnable: true},
+		{name: "patch with the experiment only", call: patch, headers: experiment},
 	}
 	for _, tc := range testCases {
 		s.Run(tc.name, func() {
-			recorder := &scheduleUpdateRecorder{}
+			recorder := &schedulePatchRecorder{}
 			wh.schedulerClient = recorder
 			err := tc.call(metadata.NewIncomingContext(context.Background(), metadata.Pairs(tc.headers...)))
 			if tc.expectedErr != nil {

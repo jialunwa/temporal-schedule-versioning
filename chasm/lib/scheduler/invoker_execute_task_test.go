@@ -436,8 +436,10 @@ func TestExecuteTask_MarksRunWithVersion(t *testing.T) {
 				t.Run(fmt.Sprintf("%s/manual=%t/versioned=%t", policyName, manual, versioned), func(t *testing.T) {
 					t.Parallel()
 					env := newInvokerExecuteTestEnv(t)
-					env.updateSchedule(defaultSchedule(), versioned)
-					env.updateSchedule(scheduleForVersions(), false)
+					if versioned {
+						env.turnVersioningOn()
+					}
+					env.updateSchedule(scheduleForVersions())
 
 					expectedMemo := &commonpb.Memo{Fields: map[string]*commonpb.Payload{"user-memo": payload.EncodeString("value")}}
 					if versioned {
@@ -493,7 +495,7 @@ func TestExecuteTask_MarksRunAfterSuspend(t *testing.T) {
 			env.turnVersioningOn()
 			env.suspendVersioning()
 			if tc.changeConfig {
-				env.updateSchedule(scheduleWithInput(defaultInterval, 1), false)
+				env.updateSchedule(scheduleWithInput(defaultInterval, 1))
 			}
 			if tc.turnBackOn {
 				env.turnVersioningOn()
@@ -529,8 +531,8 @@ func TestExecuteTask_MarksRunAfterSuspend(t *testing.T) {
 func TestExecuteTask_RetryAfterConfigChangeCarriesNewVersion(t *testing.T) {
 	t.Parallel()
 	env := newInvokerExecuteTestEnv(t)
-	env.updateSchedule(defaultSchedule(), true)
-	env.updateSchedule(scheduleWithInput(defaultInterval, 1), false)
+	env.turnVersioningOn()
+	env.updateSchedule(scheduleWithInput(defaultInterval, 1))
 
 	var requests []*workflowservice.StartWorkflowExecutionRequest
 	env.mockFrontendClient.EXPECT().
@@ -552,7 +554,7 @@ func TestExecuteTask_RetryAfterConfigChangeCarriesNewVersion(t *testing.T) {
 		ExpectedBufferedStarts: 1,
 	})
 
-	env.updateSchedule(scheduleWithInput(defaultInterval, 2), false)
+	env.updateSchedule(scheduleWithInput(defaultInterval, 2))
 	invoker := env.Scheduler.Invoker.Get(env.MutableContext())
 	env.TimeSource.Update(invoker.GetBufferedStarts()[0].GetBackoffTime().AsTime().Add(time.Second))
 	invoker.LastProcessedTime = timestamppb.New(env.TimeSource.Now())

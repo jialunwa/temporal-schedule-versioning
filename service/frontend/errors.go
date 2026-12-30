@@ -50,6 +50,7 @@ var (
 	errSchedulePatchNotSet                                = serviceerror.NewInvalidArgument("Patch is not set on request.")
 	errInvalidScheduleVersioning                          = serviceerror.NewInvalidArgument("The temporal-schedule-versioning header must be enable or suspend.")
 	errSuspendVersioningOnCreate                          = serviceerror.NewInvalidArgument("Schedule versioning can't be suspended by CreateSchedule.")
+	errChangeVersioningOnUpdate                           = serviceerror.NewInvalidArgument("Schedule versioning can't be changed by UpdateSchedule. Use PatchSchedule.")
 	errChangeVersioningOnDelete                           = serviceerror.NewInvalidArgument("Schedule versioning can't be changed by DeleteSchedule.")
 	errIdentityNotSet                                     = serviceerror.NewInvalidArgument("Identity is not set on request.")
 	errMigrationTargetNotSet                              = serviceerror.NewInvalidArgument("Target is not set on request.")

@@ -111,7 +111,6 @@ const (
 
 var (
 	ErrConflictTokenMismatch = serviceerror.NewFailedPrecondition("mismatched conflict token")
-	ErrMixedVersioningUpdate = serviceerror.NewInvalidArgument("versioning and the spec, action or policies can't change in the same update")
 	ErrClosed                = serviceerror.NewFailedPrecondition("schedule closed")
 	ErrTooManyBackfillers    = serviceerror.NewFailedPrecondition("too many concurrent backfillers")
 	ErrInvalidQuery          = serviceerror.NewInvalidArgument("missing or invalid query")
@@ -934,11 +933,6 @@ func (s *Scheduler) Update(
 	if !s.validateConflictToken(req.FrontendRequest.ConflictToken) {
 		return nil, ErrConflictTokenMismatch
 	}
-	turnsVersioningOn := req.GetEnableVersioning() && s.GetVersioning() != schedulerpb.VERSIONING_STATE_ENABLED
-	if (turnsVersioningOn || req.GetSuspendVersioning()) &&
-		!sameConfig(s.GetSchedule(), req.GetFrontendRequest().GetSchedule(), tweakablesFromContext(ctx)) {
-		return nil, ErrMixedVersioningUpdate
-	}
 	// Update custom search attributes.
 	if req.FrontendRequest.GetSearchAttributes() != nil {
 		// To preserve compatibility with V1 scheduler, we do a full replacement
@@ -961,14 +955,7 @@ func (s *Scheduler) Update(
 	previous := s.GetSchedule()
 	s.Schedule = req.FrontendRequest.Schedule
 	s.setNullableFields()
-	switch {
-	case turnsVersioningOn:
-		s.turnVersioningOn(ctx)
-	case req.GetSuspendVersioning():
-		s.suspendVersioning(ctx)
-	default:
-		s.recordConfigChange(ctx, previous)
-	}
+	s.recordConfigChange(ctx, previous)
 
 	s.Info.UpdateTime = timestamppb.New(ctx.Now(s))
 	s.updateConflictToken()
@@ -983,6 +970,9 @@ func (s *Scheduler) Update(
 }
 
 func (s *Scheduler) turnVersioningOn(ctx chasm.MutableContext) {
+	if s.GetVersioning() == schedulerpb.VERSIONING_STATE_ENABLED {
+		return
+	}
 	if marker, ok := s.Versions[s.newestVersion()]; ok && s.GetVersioning() == schedulerpb.VERSIONING_STATE_SUSPENDED {
 		marker.Get(ctx).GetSuspendMarker().ResumeTime = timestamppb.New(ctx.Now(s))
 	}
@@ -1120,6 +1110,12 @@ func (s *Scheduler) Patch(
 	}
 	if config := req.FrontendRequest.GetPatch().GetTimeSkippingConfig(); config != nil {
 		ctx.SetTimeSkippingConfig(config)
+	}
+	if req.GetEnableVersioning() {
+		s.turnVersioningOn(ctx)
+	}
+	if req.GetSuspendVersioning() {
+		s.suspendVersioning(ctx)
 	}
 
 	s.Info.UpdateTime = timestamppb.New(ctx.Now(s))

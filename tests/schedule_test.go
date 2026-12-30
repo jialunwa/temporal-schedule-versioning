@@ -7899,7 +7899,7 @@ func (s *ScheduleCHASMSuite) TestVersions_ScheduleLife() {
 		first, second, deleteMarkerVersion(3), weekdaysVersion(4, 9), deleteMarkerVersion(5), newestVersion(6))
 }
 
-func (s *ScheduleCHASMSuite) TestVersions_OptInByUpdate() {
+func (s *ScheduleCHASMSuite) TestVersions_OptInByPatch() {
 	t := s.T()
 	env := newScheduleEnv(t, append(scheduleCommonOpts(t), testcore.WithDedicatedCluster())...)
 	ctx, optIn := chasmContextFactory(s.Context()), versioningContextFactory(s.Context())
@@ -7921,7 +7921,7 @@ func (s *ScheduleCHASMSuite) TestVersions_OptInByUpdate() {
 	require.ErrorAs(t, err, new(*serviceerror.InvalidArgument))
 	requireVersions(t, env.scheduleVersions(ctx, t, sid))
 
-	env.updateSchedule(optIn, t, sid, hourly)
+	env.patchSchedule(optIn, t, sid, &schedulepb.SchedulePatch{})
 	requireVersions(t, env.scheduleVersions(ctx, t, sid), newestVersion(1))
 	env.updateSchedule(ctx, t, sid, daily)
 	requireVersions(t, env.scheduleVersions(ctx, t, sid), configVersion(1, hourly), newestVersion(2))
@@ -7970,7 +7970,7 @@ func (s *ScheduleCHASMSuite) TestVersions_SuspendAndTurnBackOn() {
 	require.ErrorAs(t, err, new(*serviceerror.InvalidArgument))
 	requireVersions(t, env.scheduleVersions(ctx, t, sid), configVersion(1, everyHours(1)), newestVersion(2))
 
-	env.updateSchedule(suspend, t, sid, everyHours(2))
+	env.patchSchedule(suspend, t, sid, &schedulepb.SchedulePatch{})
 	requireVersions(t, env.scheduleVersions(ctx, t, sid),
 		configVersion(1, everyHours(1)), newestVersion(2), suspendMarkerVersion(3, nil))
 	// The next request loads the schedule from the database.
@@ -7987,7 +7987,7 @@ func (s *ScheduleCHASMSuite) TestVersions_SuspendAndTurnBackOn() {
 	env.createSchedule(ctx, t, sid, everyHours(4))
 	requireVersions(t, env.scheduleVersions(ctx, t, sid), whileSuspended...)
 
-	env.updateSchedule(optIn, t, sid, everyHours(4))
+	env.patchSchedule(optIn, t, sid, &schedulepb.SchedulePatch{})
 	versions := env.scheduleVersions(ctx, t, sid)
 	require.Len(t, versions, 4)
 	marker := slices.IndexFunc(versions, func(version *schedulerpb.ScheduleVersion) bool { return version.GetVersion() == 3 })
@@ -8011,8 +8011,8 @@ func (s *ScheduleCHASMSuite) TestVersions_DescribeAndListMatchUnversioned() {
 	changed.Policies = &schedulepb.SchedulePolicies{PauseOnFailure: true}
 
 	answers := func(sid string, newContext contextFactory) (*workflowservice.DescribeScheduleResponse, *schedulepb.ScheduleListEntry) {
-		ctx := newContext(s.Context())
-		env.createSchedule(ctx, t, sid, schedule)
+		ctx := chasmContextFactory(s.Context())
+		env.createSchedule(newContext(s.Context()), t, sid, schedule)
 		env.updateSchedule(ctx, t, sid, changed)
 		description, err := env.FrontendClient().DescribeSchedule(ctx, &workflowservice.DescribeScheduleRequest{
 			Namespace:  env.Namespace().String(),
@@ -8082,7 +8082,7 @@ func (s *ScheduleCHASMSuite) TestVersions_ReadWithTdbg() {
 	env.updateSchedule(ctx, t, sid, daily)
 	requireVersions(t, shownVersions(), configVersion(1, hourly), newestVersion(2))
 
-	env.updateSchedule(suspendVersioningContextFactory(s.Context()), t, sid, daily)
+	env.patchSchedule(suspendVersioningContextFactory(s.Context()), t, sid, &schedulepb.SchedulePatch{})
 	requireVersions(t, shownVersions(), configVersion(1, hourly), newestVersion(2), suspendMarkerVersion(3, nil))
 
 	env.deleteSchedule(ctx, t, sid)
@@ -8103,7 +8103,7 @@ func (s *ScheduleCHASMSuite) TestVersions_ConcurrentUpdates() {
 	env := newScheduleEnv(t, append(scheduleCommonOpts(t),
 		testcore.WithDynamicConfig(chasmscheduler.CurrentTweakables, tweakables),
 	)...)
-	ctx := versioningContextFactory(s.Context())
+	ctx := chasmContextFactory(s.Context())
 	const sid = "sched-versions-concurrent"
 	everyHours := func(hours int64) *schedulepb.Schedule {
 		return &schedulepb.Schedule{
@@ -8112,7 +8112,7 @@ func (s *ScheduleCHASMSuite) TestVersions_ConcurrentUpdates() {
 		}
 	}
 
-	env.createSchedule(ctx, t, sid, everyHours(1))
+	env.createSchedule(versioningContextFactory(s.Context()), t, sid, everyHours(1))
 	expected := []int64{1}
 	errs := make([]error, updates)
 	var wg sync.WaitGroup
@@ -8144,7 +8144,7 @@ func (s *ScheduleCHASMSuite) TestVersions_ConcurrentUpdates() {
 func (s *ScheduleCHASMSuite) TestVersions_RunsMatchTheirVersionUnderAllowAll() {
 	t := s.T()
 	env := newScheduleEnv(t, scheduleCommonOpts(t)...)
-	ctx := versioningContextFactory(s.Context())
+	ctx := chasmContextFactory(s.Context())
 	const (
 		sid             = "sched-versions-allow-all"
 		rounds          = 10
@@ -8161,7 +8161,7 @@ func (s *ScheduleCHASMSuite) TestVersions_RunsMatchTheirVersionUnderAllowAll() {
 		return schedule
 	}
 
-	env.createSchedule(ctx, t, sid, withInput(1))
+	env.createSchedule(versioningContextFactory(s.Context()), t, sid, withInput(1))
 	version := 1
 	firstTime := time.Now().UTC().Truncate(time.Hour).Add(-24 * time.Hour)
 	for round := range rounds {
@@ -8213,7 +8213,7 @@ func (s *ScheduleCHASMSuite) TestVersions_RunsMatchTheirVersionUnderAllowAll() {
 func (s *ScheduleCHASMSuite) TestVersions_LostStartReplyKeepsFirstVersion() {
 	t := s.T()
 	env := newScheduleEnv(t, scheduleCommonOpts(t)...)
-	ctx := versioningContextFactory(s.Context())
+	ctx := chasmContextFactory(s.Context())
 	const sid = "sched-versions-lost-reply"
 	hourly := &schedulepb.Schedule{
 		Spec:   intervalSpec(noOpInterval),
@@ -8236,7 +8236,7 @@ func (s *ScheduleCHASMSuite) TestVersions_LostStartReplyKeepsFirstVersion() {
 		return nil
 	})
 
-	env.createSchedule(ctx, t, sid, hourly)
+	env.createSchedule(versioningContextFactory(s.Context()), t, sid, hourly)
 	env.patchSchedule(ctx, t, sid, triggerPatch(enumspb.SCHEDULE_OVERLAP_POLICY_ALLOW_ALL))
 	first := s.Rcv(starts)
 	require.Equal(t, "1", first.version)
@@ -8259,7 +8259,8 @@ func (s *ScheduleCHASMSuite) TestVersions_LostStartReplyKeepsFirstVersion() {
 func (s *ScheduleV1Suite) TestVersioningHeaderChangesNothing() {
 	t := s.T()
 	env := newScheduleEnv(t, scheduleCommonOpts(t)...)
-	ctx := metadata.NewOutgoingContext(s.Context(), metadata.Pairs(
+	ctx := s.Context()
+	optIn := metadata.NewOutgoingContext(ctx, metadata.Pairs(
 		headers.ExperimentHeaderName, "schedule-versioning",
 		headers.ScheduleVersioningHeaderName, "enable",
 	))
@@ -8271,10 +8272,10 @@ func (s *ScheduleV1Suite) TestVersioningHeaderChangesNothing() {
 	daily := common.CloneProto(hourly)
 	daily.Spec = intervalSpec(24 * noOpInterval)
 
-	env.createV1Schedule(ctx, t, sid, hourly, nil)
+	env.createV1Schedule(optIn, t, sid, hourly, nil)
 	env.OverrideDynamicConfig(dynamicconfig.EnableChasm, true)
 	env.updateSchedule(ctx, t, sid, daily)
-	env.patchSchedule(ctx, t, sid, triggerPatch(enumspb.SCHEDULE_OVERLAP_POLICY_ALLOW_ALL))
+	env.patchSchedule(optIn, t, sid, triggerPatch(enumspb.SCHEDULE_OVERLAP_POLICY_ALLOW_ALL))
 
 	var action *schedulepb.ScheduleActionResult
 	await.Require(ctx, t, func(t *await.T) {
@@ -8329,7 +8330,7 @@ func (s *ScheduleCHASMSuite) TestVersions_Scale() {
 			env := newScheduleEnv(t, append(scheduleCommonOpts(t),
 				testcore.WithDynamicConfig(chasmscheduler.CurrentTweakables, tc.tweakables),
 			)...)
-			ctx := tc.newContext(s.Context())
+			ctx := chasmContextFactory(s.Context())
 			const sid = "sched-versions-scale"
 			everyHours := func(hours int) *schedulepb.Schedule {
 				schedule := &schedulepb.Schedule{
@@ -8342,7 +8343,7 @@ func (s *ScheduleCHASMSuite) TestVersions_Scale() {
 			}
 
 			began := time.Now()
-			env.createSchedule(ctx, t, sid, everyHours(1))
+			env.createSchedule(tc.newContext(s.Context()), t, sid, everyHours(1))
 			var stateSize, largestStateSize int64
 			passed := 0
 			for passed < updates {

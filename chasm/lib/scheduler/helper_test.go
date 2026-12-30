@@ -98,7 +98,7 @@ func scheduleForVersions() *schedulepb.Schedule {
 	return schedule
 }
 
-func updateScheduleRequest(schedule *schedulepb.Schedule, enableVersioning bool) *schedulerpb.UpdateScheduleRequest {
+func updateScheduleRequest(schedule *schedulepb.Schedule) *schedulerpb.UpdateScheduleRequest {
 	return &schedulerpb.UpdateScheduleRequest{
 		NamespaceId: namespaceID,
 		FrontendRequest: &workflowservice.UpdateScheduleRequest{
@@ -106,12 +106,28 @@ func updateScheduleRequest(schedule *schedulepb.Schedule, enableVersioning bool)
 			ScheduleId: scheduleID,
 			Schedule:   common.CloneProto(schedule),
 		},
-		EnableVersioning: enableVersioning,
 	}
 }
 
-func suspendVersioningRequest(schedule *schedulepb.Schedule) *schedulerpb.UpdateScheduleRequest {
-	req := updateScheduleRequest(schedule, false)
+func patchScheduleRequest(patch *schedulepb.SchedulePatch) *schedulerpb.PatchScheduleRequest {
+	return &schedulerpb.PatchScheduleRequest{
+		NamespaceId: namespaceID,
+		FrontendRequest: &workflowservice.PatchScheduleRequest{
+			Namespace:  namespace,
+			ScheduleId: scheduleID,
+			Patch:      patch,
+		},
+	}
+}
+
+func enableVersioningRequest() *schedulerpb.PatchScheduleRequest {
+	req := patchScheduleRequest(&schedulepb.SchedulePatch{})
+	req.EnableVersioning = true
+	return req
+}
+
+func suspendVersioningRequest() *schedulerpb.PatchScheduleRequest {
+	req := patchScheduleRequest(&schedulepb.SchedulePatch{})
 	req.SuspendVersioning = true
 	return req
 }
@@ -521,23 +537,28 @@ func (e *testEnv) AllowStuck(reason string) {
 	e.allowStuckReason = reason
 }
 
-func (e *testEnv) updateSchedule(schedule *schedulepb.Schedule, enableVersioning bool) {
+func (e *testEnv) updateSchedule(schedule *schedulepb.Schedule) {
 	e.t.Helper()
-	_, err := e.Scheduler.Update(e.MutableContext(), updateScheduleRequest(schedule, enableVersioning))
+	_, err := e.Scheduler.Update(e.MutableContext(), updateScheduleRequest(schedule))
 	require.NoError(e.t, err)
 	require.NoError(e.t, e.CloseTransaction())
 }
 
-func (e *testEnv) suspendVersioning() {
+func (e *testEnv) patchSchedule(req *schedulerpb.PatchScheduleRequest) {
 	e.t.Helper()
-	_, err := e.Scheduler.Update(e.MutableContext(), suspendVersioningRequest(e.Scheduler.GetSchedule()))
+	_, err := e.Scheduler.Patch(e.MutableContext(), req)
 	require.NoError(e.t, err)
 	require.NoError(e.t, e.CloseTransaction())
 }
 
 func (e *testEnv) turnVersioningOn() {
 	e.t.Helper()
-	e.updateSchedule(e.Scheduler.GetSchedule(), true)
+	e.patchSchedule(enableVersioningRequest())
+}
+
+func (e *testEnv) suspendVersioning() {
+	e.t.Helper()
+	e.patchSchedule(suspendVersioningRequest())
 }
 
 func (e *testEnv) requireVersions(expected ...*schedulerpb.ScheduleVersion) {

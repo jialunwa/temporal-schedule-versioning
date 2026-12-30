@@ -4821,6 +4821,10 @@ func (wh *WorkflowHandler) UpdateSchedule(
 		return nil, err
 	}
 
+	if versioning != schedulerpb.VERSIONING_STATE_UNSPECIFIED {
+		return nil, errChangeVersioningOnUpdate
+	}
+
 	if len(request.GetRequestId()) > wh.config.MaxIDLengthLimit() {
 		return nil, errRequestIDTooLong
 	}
@@ -4865,7 +4869,7 @@ func (wh *WorkflowHandler) UpdateSchedule(
 	}
 
 	if wh.chasmSchedulerEnabled(ctx, request.Namespace) {
-		res, err := wh.updateScheduleCHASM(ctx, request, versioning)
+		res, err := wh.updateScheduleCHASM(ctx, request)
 		if err == nil {
 			return res, nil
 		}
@@ -4884,7 +4888,6 @@ func (wh *WorkflowHandler) UpdateSchedule(
 func (wh *WorkflowHandler) updateScheduleCHASM(
 	ctx context.Context,
 	request *workflowservice.UpdateScheduleRequest,
-	versioning schedulerpb.VersioningState,
 ) (*workflowservice.UpdateScheduleResponse, error) {
 	namespaceName := namespace.Name(request.GetNamespace())
 	namespaceID, err := wh.namespaceRegistry.GetNamespaceID(namespaceName)
@@ -4893,10 +4896,8 @@ func (wh *WorkflowHandler) updateScheduleCHASM(
 	}
 
 	res, err := wh.schedulerClient.UpdateSchedule(ctx, &schedulerpb.UpdateScheduleRequest{
-		FrontendRequest:   request,
-		NamespaceId:       namespaceID.String(),
-		EnableVersioning:  versioning == schedulerpb.VERSIONING_STATE_ENABLED,
-		SuspendVersioning: versioning == schedulerpb.VERSIONING_STATE_SUSPENDED,
+		FrontendRequest: request,
+		NamespaceId:     namespaceID.String(),
 	})
 	if err != nil {
 		return nil, err
@@ -4980,6 +4981,11 @@ func (wh *WorkflowHandler) PatchSchedule(
 		return nil, errSchedulesNotAllowed
 	}
 
+	versioning, err := wh.requestedScheduleVersioning(ctx, request.GetNamespace())
+	if err != nil {
+		return nil, err
+	}
+
 	if len(request.GetRequestId()) > wh.config.MaxIDLengthLimit() {
 		return nil, errRequestIDTooLong
 	}
@@ -5033,7 +5039,7 @@ func (wh *WorkflowHandler) PatchSchedule(
 	}
 
 	if useChasmScheduler {
-		res, err := wh.patchScheduleCHASM(ctx, request)
+		res, err := wh.patchScheduleCHASM(ctx, request, versioning)
 		if err == nil {
 			return res, nil
 		}
@@ -5080,6 +5086,7 @@ func (wh *WorkflowHandler) patchScheduleWorkflow(
 func (wh *WorkflowHandler) patchScheduleCHASM(
 	ctx context.Context,
 	request *workflowservice.PatchScheduleRequest,
+	versioning schedulerpb.VersioningState,
 ) (_ *workflowservice.PatchScheduleResponse, retError error) {
 	namespaceID, err := wh.namespaceRegistry.GetNamespaceID(namespace.Name(request.GetNamespace()))
 	if err != nil {
@@ -5087,8 +5094,10 @@ func (wh *WorkflowHandler) patchScheduleCHASM(
 	}
 
 	res, err := wh.schedulerClient.PatchSchedule(ctx, &schedulerpb.PatchScheduleRequest{
-		NamespaceId:     namespaceID.String(),
-		FrontendRequest: request,
+		NamespaceId:       namespaceID.String(),
+		FrontendRequest:   request,
+		EnableVersioning:  versioning == schedulerpb.VERSIONING_STATE_ENABLED,
+		SuspendVersioning: versioning == schedulerpb.VERSIONING_STATE_SUSPENDED,
 	})
 	if err != nil {
 		return nil, err

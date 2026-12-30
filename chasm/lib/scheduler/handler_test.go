@@ -13,6 +13,7 @@ import (
 	"go.temporal.io/server/chasm"
 	"go.temporal.io/server/chasm/lib/scheduler"
 	schedulerpb "go.temporal.io/server/chasm/lib/scheduler/gen/schedulerpb/v1"
+	"go.temporal.io/server/common"
 	"go.temporal.io/server/common/log"
 	legacyscheduler "go.temporal.io/server/service/worker/scheduler"
 	"go.temporal.io/testx/protorequire"
@@ -306,9 +307,21 @@ func (e *schedulerTestEngine) createSchedule(requestID string, schedule *schedul
 	return err
 }
 
-func (e *schedulerTestEngine) updateSchedule(t *testing.T, schedule *schedulepb.Schedule, enableVersioning bool) {
+func (e *schedulerTestEngine) updateSchedule(t *testing.T, schedule *schedulepb.Schedule) {
 	t.Helper()
-	_, err := scheduler.NewTestHandler(e.logger).UpdateSchedule(e.engineCtx, updateScheduleRequest(schedule, enableVersioning))
+	_, err := scheduler.NewTestHandler(e.logger).UpdateSchedule(e.engineCtx, updateScheduleRequest(schedule))
+	require.NoError(t, err)
+}
+
+func (e *schedulerTestEngine) turnVersioningOn(t *testing.T) {
+	t.Helper()
+	_, err := scheduler.NewTestHandler(e.logger).PatchSchedule(e.engineCtx, enableVersioningRequest())
+	require.NoError(t, err)
+}
+
+func (e *schedulerTestEngine) suspendVersioning(t *testing.T) {
+	t.Helper()
+	_, err := scheduler.NewTestHandler(e.logger).PatchSchedule(e.engineCtx, suspendVersioningRequest())
 	require.NoError(t, err)
 }
 
@@ -325,8 +338,8 @@ func deleteMarker(number int64, createTime time.Time) *schedulerpb.ScheduleVersi
 func TestHandler_UpdateSchedule_RetryAddsOneVersion(t *testing.T) {
 	t.Parallel()
 	e := newSchedulerTestEngine(t, defaultSchedule())
-	e.updateSchedule(t, defaultSchedule(), true)
-	req := updateScheduleRequest(scheduleForVersions(), false)
+	e.turnVersioningOn(t)
+	req := updateScheduleRequest(scheduleForVersions())
 	req.FrontendRequest.RequestId = "update-request"
 	for range 2 {
 		_, err := scheduler.NewTestHandler(e.logger).UpdateSchedule(e.engineCtx, req)
@@ -339,12 +352,12 @@ func TestHandler_UpdateSchedule_RetryAddsOneVersion(t *testing.T) {
 func TestHandler_DeleteSchedule_AddsOneMarker(t *testing.T) {
 	t.Parallel()
 	e := newSchedulerTestEngine(t, defaultSchedule())
-	e.updateSchedule(t, defaultSchedule(), true)
-	e.updateSchedule(t, scheduleForVersions(), false)
+	e.turnVersioningOn(t)
+	e.updateSchedule(t, scheduleForVersions())
 
 	require.NoError(t, e.deleteSchedule())
 	require.ErrorIs(t, e.deleteSchedule(), scheduler.ErrClosed)
-	_, err := scheduler.NewTestHandler(e.logger).UpdateSchedule(e.engineCtx, updateScheduleRequest(defaultSchedule(), true))
+	_, err := scheduler.NewTestHandler(e.logger).PatchSchedule(e.engineCtx, enableVersioningRequest())
 	require.ErrorIs(t, err, scheduler.ErrClosed)
 
 	now := e.timeSource.Now()
@@ -366,9 +379,9 @@ func TestHandler_DeleteSchedule_AddsOneMarker(t *testing.T) {
 func TestHandler_DeleteSchedule_DropsNoVersions(t *testing.T) {
 	t.Parallel()
 	e := newSchedulerTestEngine(t, defaultSchedule())
-	e.updateSchedule(t, defaultSchedule(), true)
+	e.turnVersioningOn(t)
 	for i := range 12 {
-		e.updateSchedule(t, scheduleWithInput(time.Hour+time.Duration(i)*time.Minute, 1), false)
+		e.updateSchedule(t, scheduleWithInput(time.Hour+time.Duration(i)*time.Minute, 1))
 	}
 	require.NoError(t, e.deleteSchedule())
 	require.NoError(t, e.readScheduler(func(s *scheduler.Scheduler, _ chasm.Context) error {
@@ -388,9 +401,9 @@ func TestHandler_CreateSchedule_ContinuesVersions(t *testing.T) {
 	t.Parallel()
 	optInWithUpdates := func(updates int) func(*testing.T, *schedulerTestEngine) {
 		return func(t *testing.T, e *schedulerTestEngine) {
-			e.updateSchedule(t, defaultSchedule(), true)
+			e.turnVersioningOn(t)
 			for i := range updates {
-				e.updateSchedule(t, scheduleWithInput(time.Hour+time.Duration(i)*time.Minute, 1), false)
+				e.updateSchedule(t, scheduleWithInput(time.Hour+time.Duration(i)*time.Minute, 1))
 			}
 		}
 	}
@@ -472,12 +485,6 @@ func TestHandler_CreateSchedule_ContinuesVersions(t *testing.T) {
 	}
 }
 
-func (e *schedulerTestEngine) suspendVersioning(t *testing.T, schedule *schedulepb.Schedule) {
-	t.Helper()
-	_, err := scheduler.NewTestHandler(e.logger).UpdateSchedule(e.engineCtx, suspendVersioningRequest(schedule))
-	require.NoError(t, err)
-}
-
 func (e *schedulerTestEngine) requireVersioning(t *testing.T, state schedulerpb.VersioningState, currentVersion int64) {
 	t.Helper()
 	require.NoError(t, e.readScheduler(func(s *scheduler.Scheduler, _ chasm.Context) error {
@@ -512,15 +519,15 @@ func TestHandler_CreateSchedule_AfterSuspend(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			e := newSchedulerTestEngine(t, first)
-			e.updateSchedule(t, first, true)
+			e := newSchedulerTestEngine(t, common.CloneProto(first))
+			e.turnVersioningOn(t)
 			created := e.timeSource.Now()
-			e.updateSchedule(t, second, false)
+			e.updateSchedule(t, second)
 			e.timeSource.Advance(time.Second)
-			e.suspendVersioning(t, second)
+			e.suspendVersioning(t)
 			suspended := e.timeSource.Now()
 			if tc.changeWhileSuspended {
-				e.updateSchedule(t, third, false)
+				e.updateSchedule(t, third)
 			}
 			e.timeSource.Advance(time.Second)
 			if tc.closeWhenIdle {
@@ -576,10 +583,11 @@ func TestHandler_CreateSchedule_TrimsAfterSuspend(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			e := newSchedulerTestEngine(t, scheduleWithInput(time.Hour, 1))
+			e.turnVersioningOn(t)
 			for i := range versions {
-				e.updateSchedule(t, scheduleWithInput(time.Hour, i+1), i == 0)
+				e.updateSchedule(t, scheduleWithInput(time.Hour, i+1))
 			}
-			e.suspendVersioning(t, live)
+			e.suspendVersioning(t)
 			require.NoError(t, e.deleteSchedule())
 			require.NoError(t, e.createSchedule("create-again", tc.recreateWith, tc.enableVersioning))
 
@@ -615,7 +623,7 @@ func (e deleteBeforeStartEngine) StartExecution(
 func TestHandler_CreateSchedule_KeepsVersionsWhenDeletedMeanwhile(t *testing.T) {
 	t.Parallel()
 	e := newSchedulerTestEngine(t, defaultSchedule())
-	e.updateSchedule(t, defaultSchedule(), true)
+	e.turnVersioningOn(t)
 	now := e.timeSource.Now()
 
 	engineCtx := e.engineCtx
@@ -633,8 +641,8 @@ func TestHandler_CreateSchedule_KeepsVersionsWhenDeletedMeanwhile(t *testing.T) 
 func TestHandler_CreateSchedule_KeepsVersionsOfOpenSchedule(t *testing.T) {
 	t.Parallel()
 	e := newSchedulerTestEngine(t, defaultSchedule())
-	e.updateSchedule(t, defaultSchedule(), true)
-	e.updateSchedule(t, scheduleForVersions(), false)
+	e.turnVersioningOn(t)
+	e.updateSchedule(t, scheduleForVersions())
 
 	var alreadyExists *serviceerror.AlreadyExists
 	require.ErrorAs(t, e.createSchedule("create-again", defaultSchedule(), true), &alreadyExists)
