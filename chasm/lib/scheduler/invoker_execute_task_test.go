@@ -473,6 +473,59 @@ func TestExecuteTask_MarksRunWithVersion(t *testing.T) {
 	}
 }
 
+func TestExecuteTask_MarksRunAfterSuspend(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name            string
+		changeConfig    bool
+		turnBackOn      bool
+		expectedVersion int64
+	}{
+		{name: "suspended"},
+		{name: "suspended and changed", changeConfig: true},
+		{name: "back on with the same config", turnBackOn: true, expectedVersion: 1},
+		{name: "back on with another config", changeConfig: true, turnBackOn: true, expectedVersion: 3},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := newInvokerExecuteTestEnv(t)
+			env.turnVersioningOn()
+			env.suspendVersioning()
+			if tc.changeConfig {
+				env.updateSchedule(scheduleWithInput(defaultInterval, 1), false)
+			}
+			if tc.turnBackOn {
+				env.turnVersioningOn()
+			}
+
+			var request *workflowservice.StartWorkflowExecutionRequest
+			env.mockFrontendClient.EXPECT().
+				StartWorkflowExecution(gomock.Any(), gomock.Any()).
+				DoAndReturn(func(_ context.Context, got *workflowservice.StartWorkflowExecutionRequest, _ ...grpc.CallOption) (*workflowservice.StartWorkflowExecutionResponse, error) {
+					request = got
+					return &workflowservice.StartWorkflowExecutionResponse{RunId: "run-id"}, nil
+				})
+			startTime := timestamppb.New(env.TimeSource.Now())
+			runExecuteTestCase(t, env, &executeTestCase{
+				InitialBufferedStarts: []*schedulespb.BufferedStart{{
+					NominalTime: startTime, ActualTime: startTime, DesiredTime: startTime,
+					RequestId: "request-id", OverlapPolicy: enumspb.SCHEDULE_OVERLAP_POLICY_ALLOW_ALL, Attempt: 1,
+				}},
+				ExpectedActionCount: 1,
+			})
+
+			mark, marked := request.GetMemo().GetFields()["TemporalScheduledByVersion"]
+			require.Equal(t, tc.turnBackOn, marked)
+			if marked {
+				var version int64
+				require.NoError(t, payload.Decode(mark, &version))
+				require.Equal(t, tc.expectedVersion, version)
+			}
+		})
+	}
+}
+
 func TestExecuteTask_RetryAfterConfigChangeCarriesNewVersion(t *testing.T) {
 	t.Parallel()
 	env := newInvokerExecuteTestEnv(t)

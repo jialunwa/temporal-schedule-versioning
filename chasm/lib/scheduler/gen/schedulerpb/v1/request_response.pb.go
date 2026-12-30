@@ -135,11 +135,16 @@ type UpdateScheduleRequest struct {
 	// Internal namespace ID (UUID).
 	NamespaceId     string                    `protobuf:"bytes,1,opt,name=namespace_id,json=namespaceId,proto3" json:"namespace_id,omitempty"`
 	FrontendRequest *v1.UpdateScheduleRequest `protobuf:"bytes,2,opt,name=frontend_request,json=frontendRequest,proto3" json:"frontend_request,omitempty"`
-	// Turns versioning on if it is off. The update is rejected if it also changes
-	// the schedule's spec, action or policies. False never turns versioning off.
+	// Turns versioning on if it is off or suspended. The update is rejected if it
+	// also changes the schedule's spec, action or policies. False never turns
+	// versioning off.
 	EnableVersioning bool `protobuf:"varint,3,opt,name=enable_versioning,json=enableVersioning,proto3" json:"enable_versioning,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// Suspends versioning if it is on. The update is rejected if it also changes
+	// the schedule's spec, action or policies, whether or not versioning is on.
+	// Never set together with enable_versioning.
+	SuspendVersioning bool `protobuf:"varint,4,opt,name=suspend_versioning,json=suspendVersioning,proto3" json:"suspend_versioning,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *UpdateScheduleRequest) Reset() {
@@ -189,6 +194,13 @@ func (x *UpdateScheduleRequest) GetFrontendRequest() *v1.UpdateScheduleRequest {
 func (x *UpdateScheduleRequest) GetEnableVersioning() bool {
 	if x != nil {
 		return x.EnableVersioning
+	}
+	return false
+}
+
+func (x *UpdateScheduleRequest) GetSuspendVersioning() bool {
+	if x != nil {
+		return x.SuspendVersioning
 	}
 	return false
 }
@@ -940,11 +952,12 @@ const file_temporal_server_chasm_lib_scheduler_proto_v1_request_response_proto_r
 	"\x10frontend_request\x18\x02 \x01(\v26.temporal.api.workflowservice.v1.CreateScheduleRequestR\x0ffrontendRequest\x12+\n" +
 	"\x11enable_versioning\x18\x03 \x01(\bR\x10enableVersioning\"~\n" +
 	"\x16CreateScheduleResponse\x12d\n" +
-	"\x11frontend_response\x18\x01 \x01(\v27.temporal.api.workflowservice.v1.CreateScheduleResponseR\x10frontendResponse\"\xca\x01\n" +
+	"\x11frontend_response\x18\x01 \x01(\v27.temporal.api.workflowservice.v1.CreateScheduleResponseR\x10frontendResponse\"\xf9\x01\n" +
 	"\x15UpdateScheduleRequest\x12!\n" +
 	"\fnamespace_id\x18\x01 \x01(\tR\vnamespaceId\x12a\n" +
 	"\x10frontend_request\x18\x02 \x01(\v26.temporal.api.workflowservice.v1.UpdateScheduleRequestR\x0ffrontendRequest\x12+\n" +
-	"\x11enable_versioning\x18\x03 \x01(\bR\x10enableVersioning\"~\n" +
+	"\x11enable_versioning\x18\x03 \x01(\bR\x10enableVersioning\x12-\n" +
+	"\x12suspend_versioning\x18\x04 \x01(\bR\x11suspendVersioning\"~\n" +
 	"\x16UpdateScheduleResponse\x12d\n" +
 	"\x11frontend_response\x18\x01 \x01(\v27.temporal.api.workflowservice.v1.UpdateScheduleResponseR\x10frontendResponse\"\x9b\x01\n" +
 	"\x14PatchScheduleRequest\x12!\n" +

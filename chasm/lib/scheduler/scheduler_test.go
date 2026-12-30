@@ -1641,6 +1641,301 @@ func TestVersions_TrimAtExactSize(t *testing.T) {
 	}
 }
 
+func TestVersions_SuspendThenChangeConfig(t *testing.T) {
+	t.Parallel()
+	const day = 24 * time.Hour
+	first, second, third := scheduleWithInput(time.Hour, 1), scheduleWithInput(time.Hour, 2), scheduleWithInput(time.Hour, 3)
+	env := newTestEnv(t, withSchedule(common.CloneProto(first)))
+	created := env.TimeSource.Now()
+	env.updateSchedule(first, true)
+
+	env.TimeSource.Advance(day)
+	env.suspendVersioning()
+	require.Equal(t, schedulerpb.VERSIONING_STATE_SUSPENDED, env.Scheduler.GetVersioning())
+	require.Equal(t, int64(1), env.Scheduler.GetCurrentVersion())
+	env.requireVersions(newestVersion(1, created), suspendMarker(2, created.Add(day)))
+
+	env.TimeSource.Advance(day)
+	env.updateSchedule(second, false)
+	whileSuspended := []*schedulerpb.ScheduleVersion{configVersion(1, created, first), suspendMarker(2, created.Add(day))}
+	env.requireVersions(whileSuspended...)
+	transitions := env.versionNodeTransitions()
+
+	env.TimeSource.Advance(day)
+	env.updateSchedule(third, false)
+	env.requireVersions(whileSuspended...)
+	require.Equal(t, transitions, env.versionNodeTransitions())
+
+	env.TimeSource.Advance(day)
+	_, err := env.Scheduler.Patch(env.MutableContext(), &schedulerpb.PatchScheduleRequest{
+		FrontendRequest: &workflowservice.PatchScheduleRequest{Patch: &schedulepb.SchedulePatch{Pause: "note"}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, env.CloseTransaction())
+	env.requireVersions(whileSuspended...)
+
+	env.TimeSource.Advance(day)
+	env.turnVersioningOn()
+	require.Equal(t, schedulerpb.VERSIONING_STATE_ENABLED, env.Scheduler.GetVersioning())
+	require.Equal(t, int64(3), env.Scheduler.GetCurrentVersion())
+	env.requireVersions(
+		configVersion(1, created, first),
+		resumedSuspendMarker(2, created.Add(day), created.Add(5*day)),
+		newestVersion(3, created.Add(4*day)),
+	)
+
+	env.TimeSource.Advance(day)
+	env.updateSchedule(first, false)
+	require.Equal(t, int64(4), env.Scheduler.GetCurrentVersion())
+	env.requireVersions(
+		configVersion(1, created, first),
+		resumedSuspendMarker(2, created.Add(day), created.Add(5*day)),
+		configVersion(3, created.Add(4*day), third),
+		newestVersion(4, created.Add(6*day)),
+	)
+}
+
+func TestVersions_DroppedByOlderServer(t *testing.T) {
+	t.Parallel()
+	first, second := scheduleWithInput(time.Hour, 1), scheduleWithInput(time.Hour, 2)
+	for _, suspended := range []bool{false, true} {
+		t.Run(fmt.Sprintf("suspended=%t", suspended), func(t *testing.T) {
+			t.Parallel()
+			env := newTestEnv(t, withSchedule(common.CloneProto(first)))
+			env.updateSchedule(first, true)
+			env.updateSchedule(second, false)
+			if suspended {
+				env.suspendVersioning()
+			}
+			clear(env.Scheduler.Versions)
+
+			env.updateSchedule(first, false)
+			if suspended {
+				env.requireVersions()
+				env.turnVersioningOn()
+			}
+			env.requireVersions(newestVersion(3, env.TimeSource.Now()))
+			env.updateSchedule(second, false)
+			env.requireVersions(configVersion(3, env.TimeSource.Now(), first), newestVersion(4, env.TimeSource.Now()))
+		})
+	}
+}
+
+func TestVersions_SuspendThenKeepConfig(t *testing.T) {
+	t.Parallel()
+	first, second, third := scheduleWithInput(time.Hour, 1), scheduleWithInput(time.Hour, 2), scheduleWithInput(time.Hour, 3)
+	for _, undone := range []bool{false, true} {
+		t.Run(fmt.Sprintf("undone change=%t", undone), func(t *testing.T) {
+			t.Parallel()
+			env := newTestEnv(t, withSchedule(common.CloneProto(first)))
+			created := env.TimeSource.Now()
+			env.updateSchedule(first, true)
+			env.updateSchedule(second, false)
+			env.suspendVersioning()
+			beforeResume := env.versionNodeTransitions()
+			if undone {
+				env.updateSchedule(third, false)
+				env.requireVersions(configVersion(1, created, first), configVersion(2, created, second), suspendMarker(3, created))
+				env.updateSchedule(second, false)
+			}
+
+			env.TimeSource.Advance(time.Hour)
+			resumed := env.TimeSource.Now()
+			env.turnVersioningOn()
+			require.Equal(t, schedulerpb.VERSIONING_STATE_ENABLED, env.Scheduler.GetVersioning())
+			require.Equal(t, int64(2), env.Scheduler.GetCurrentVersion())
+			env.requireVersions(
+				configVersion(1, created, first),
+				newestVersion(2, created),
+				resumedSuspendMarker(3, created, resumed),
+			)
+			afterResume := env.versionNodeTransitions()
+			require.Equal(t, beforeResume["Versions#1"], afterResume["Versions#1"])
+			require.Equal(t, undone, beforeResume["Versions#2"] != afterResume["Versions#2"])
+
+			env.updateSchedule(third, false)
+			require.Equal(t, int64(4), env.Scheduler.GetCurrentVersion())
+			env.requireVersions(
+				configVersion(1, created, first),
+				configVersion(2, created, second),
+				resumedSuspendMarker(3, created, resumed),
+				newestVersion(4, resumed),
+			)
+		})
+	}
+}
+
+func TestVersions_SuspendRequest(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name            string
+		prepare         func(*testEnv)
+		expectedState   schedulerpb.VersioningState
+		expectedNumbers []int64
+	}{
+		{
+			name:            "versioning on",
+			prepare:         func(env *testEnv) { env.turnVersioningOn() },
+			expectedState:   schedulerpb.VERSIONING_STATE_SUSPENDED,
+			expectedNumbers: []int64{1, 2},
+		},
+		{
+			name: "already suspended",
+			prepare: func(env *testEnv) {
+				env.turnVersioningOn()
+				env.suspendVersioning()
+			},
+			expectedState:   schedulerpb.VERSIONING_STATE_SUSPENDED,
+			expectedNumbers: []int64{1, 2},
+		},
+		{
+			name:          "never versioned",
+			prepare:       func(*testEnv) {},
+			expectedState: schedulerpb.VERSIONING_STATE_UNSPECIFIED,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := newTestEnv(t, withSchedule(scheduleForVersions()))
+			tc.prepare(env)
+			state, versions := common.CloneProto(env.Scheduler.SchedulerState), env.versionNodeTransitions()
+
+			changed := scheduleForVersions()
+			changed.Spec.Jitter = durationpb.New(time.Second)
+			_, err := env.Scheduler.Update(env.MutableContext(), suspendVersioningRequest(changed))
+			require.ErrorIs(t, err, scheduler.ErrMixedVersioningUpdate)
+			require.NoError(t, env.CloseTransaction())
+			protorequire.ProtoEqual(t, state, env.Scheduler.SchedulerState)
+			require.Equal(t, versions, env.versionNodeTransitions())
+
+			paused := scheduleForVersions()
+			paused.State.Paused, paused.State.Notes = true, "note"
+			_, err = env.Scheduler.Update(env.MutableContext(), suspendVersioningRequest(paused))
+			require.NoError(t, err)
+			require.NoError(t, env.CloseTransaction())
+			require.True(t, env.Scheduler.GetSchedule().GetState().GetPaused())
+			require.Equal(t, tc.expectedState, env.Scheduler.GetVersioning())
+			require.Equal(t, tc.expectedNumbers, versionNumbers(env.Scheduler))
+		})
+	}
+}
+
+func TestVersions_TurnBackOnRejectsConfigChange(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t, withSchedule(scheduleWithInput(time.Hour, 1)))
+	env.turnVersioningOn()
+	env.suspendVersioning()
+	state, versions := common.CloneProto(env.Scheduler.SchedulerState), env.versionNodeTransitions()
+
+	_, err := env.Scheduler.Update(env.MutableContext(), updateScheduleRequest(scheduleWithInput(time.Hour, 2), true))
+	require.ErrorIs(t, err, scheduler.ErrMixedVersioningUpdate)
+	require.NoError(t, env.CloseTransaction())
+	protorequire.ProtoEqual(t, state, env.Scheduler.SchedulerState)
+	require.Equal(t, versions, env.versionNodeTransitions())
+}
+
+func TestVersions_SuspendAppliesOnlySizeLimit(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		spare    int
+		expected []int64
+	}{
+		{"just under the limit", 1, []int64{1, 2, 3, 4}},
+		{"at the limit", 0, []int64{1, 2, 3, 4}},
+		{"just over the limit", -1, []int64{2, 3, 4}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := newTestEnv(t, withSchedule(scheduleWithInput(time.Hour, 1000)))
+			env.turnVersioningOn()
+			versionSize := proto.Size(configVersion(1, env.TimeSource.Now(), scheduleWithInput(time.Hour, 1000)))
+			for i := range 2 {
+				env.updateSchedule(scheduleWithInput(time.Hour+time.Duration(i+1)*time.Minute, 1000), false)
+			}
+			tweakables := scheduler.DefaultTweakables
+			tweakables.MaxPastVersions = 0
+			tweakables.MaxPastVersionsBytes = 2*versionSize + tc.spare
+
+			_, err := env.Scheduler.Update(
+				scheduler.ContextWithTweakables(env.MutableContext(), tweakables),
+				suspendVersioningRequest(env.Scheduler.GetSchedule()),
+			)
+			require.NoError(t, err)
+			require.NoError(t, env.CloseTransaction())
+			require.Equal(t, tc.expected, versionNumbers(env.Scheduler))
+		})
+	}
+}
+
+func TestVersions_TrimAfterSuspend(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name            string
+		maxPastVersions int
+		changeConfig    bool
+		whileSuspended  []int64
+		afterResume     []int64
+		current         int64
+	}{
+		{"under the count", 4, true, []int64{1, 2, 3, 4, 5}, []int64{2, 3, 4, 5, 6}, 6},
+		{"at the count", 3, true, []int64{2, 3, 4, 5}, []int64{3, 4, 5, 6}, 6},
+		{"limit of zero", 0, true, []int64{4, 5}, []int64{4, 6}, 6},
+		{"same config at the count", 3, false, []int64{1, 2, 3, 4, 5}, []int64{1, 2, 3, 4, 5}, 4},
+		{"same config over the count", 2, false, []int64{2, 3, 4, 5}, []int64{2, 3, 4, 5}, 4},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tweakables := scheduler.DefaultTweakables
+			tweakables.MaxPastVersions = tc.maxPastVersions
+			env := newTestEnv(t, withSchedule(scheduleWithInput(time.Hour, 1)))
+			update := func(req *schedulerpb.UpdateScheduleRequest) {
+				_, err := env.Scheduler.Update(scheduler.ContextWithTweakables(env.MutableContext(), tweakables), req)
+				require.NoError(t, err)
+				require.NoError(t, env.CloseTransaction())
+			}
+			for i := range 4 {
+				update(updateScheduleRequest(scheduleWithInput(time.Hour, i+1), true))
+			}
+			update(suspendVersioningRequest(env.Scheduler.GetSchedule()))
+			if tc.changeConfig {
+				update(updateScheduleRequest(scheduleWithInput(time.Hour, 5), false))
+			}
+			require.Equal(t, tc.whileSuspended, versionNumbers(env.Scheduler))
+
+			update(updateScheduleRequest(env.Scheduler.GetSchedule(), true))
+			require.Equal(t, tc.afterResume, versionNumbers(env.Scheduler))
+			require.Equal(t, tc.current, env.Scheduler.GetCurrentVersion())
+		})
+	}
+}
+
+func TestVersions_ManySuspendsStayWithinLimits(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t, withSchedule(scheduleWithInput(time.Hour, 1)))
+	env.turnVersioningOn()
+	for i := range 14 {
+		env.updateSchedule(scheduleWithInput(time.Hour, i+2), false)
+	}
+
+	var most int
+	for range 30 {
+		env.suspendVersioning()
+		most = max(most, len(env.Scheduler.Versions))
+		env.turnVersioningOn()
+		most = max(most, len(env.Scheduler.Versions))
+	}
+	require.Equal(t, 14, most)
+	require.Equal(t, int64(15), env.Scheduler.GetCurrentVersion())
+	require.Equal(t, []int64{14, 15, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45}, versionNumbers(env.Scheduler))
+	protorequire.ProtoEqual(t,
+		configVersion(14, env.TimeSource.Now(), scheduleWithInput(time.Hour, 14)),
+		env.Scheduler.Versions[14].Get(env.ReadContext()).ScheduleVersion)
+}
+
 func TestVersions_LoweredLimitAppliesToNextVersion(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)

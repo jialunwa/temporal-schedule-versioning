@@ -11,6 +11,7 @@ import (
 	schedulepb "go.temporal.io/api/schedule/v1"
 	"go.temporal.io/server/chasm"
 	"go.temporal.io/server/chasm/lib/scheduler"
+	"go.temporal.io/server/chasm/lib/scheduler/gen/schedulerpb/v1"
 	"go.temporal.io/server/chasm/lib/scheduler/schedulertest"
 	"go.temporal.io/server/common"
 	"google.golang.org/protobuf/proto"
@@ -54,7 +55,7 @@ func TestSchedulerProperties(t *testing.T) {
 			// Bias toward stepping; pure steps let InvokerExecuteTask lag behind generator and idle tasks.
 			op := rapid.SampledFrom([]string{
 				"step", "step", "pure", "pure", "sideEffect", "complete",
-				"pause", "unpause", "trigger", "update", "turnVersioningOn",
+				"pause", "unpause", "trigger", "update", "restoreVersion", "turnVersioningOn", "suspendVersioning",
 			}).Draw(rt, "op")
 
 			switch op {
@@ -73,13 +74,15 @@ func TestSchedulerProperties(t *testing.T) {
 			case "trigger":
 				_ = d.TriggerImmediately()
 			case "update":
-				requireUpdatedOrClosed(rt, d.Update(drawSchedule(rt, d.Now(), idle), false))
+				requireUpdatedOrClosed(rt, d.Update(drawSchedule(rt, d.Now(), idle)))
+			case "restoreVersion":
+				if config := newestPastConfig(d); config != nil {
+					requireUpdatedOrClosed(rt, d.Update(config))
+				}
 			case "turnVersioningOn":
-				var live *schedulepb.Schedule
-				d.ReadScheduler(func(s *scheduler.Scheduler, _ chasm.Context) {
-					live = common.CloneProto(s.GetSchedule())
-				})
-				requireUpdatedOrClosed(rt, d.Update(live, true))
+				requireUpdatedOrClosed(rt, d.TurnVersioningOn())
+			case "suspendVersioning":
+				requireUpdatedOrClosed(rt, d.SuspendVersioning())
 			default:
 				rt.Fatalf("unhandled op %q", op)
 			}
@@ -142,37 +145,106 @@ func drawSchedule(rt *rapid.T, start time.Time, idle time.Duration) *schedulepb.
 	return s
 }
 
+func newestPastConfig(d *schedulertest.Driver) *schedulepb.Schedule {
+	var config *schedulepb.Schedule
+	d.ReadScheduler(func(s *scheduler.Scheduler, ctx chasm.Context) {
+		for _, number := range slices.Sorted(maps.Keys(s.Versions)) {
+			if past := s.Versions[number].Get(ctx).GetConfig(); past != nil {
+				config = common.CloneProto(past)
+			}
+		}
+	})
+	return config
+}
+
 func checkVersionInvariants(rt *rapid.T, maxPastVersions int) func(*schedulertest.Driver) {
-	var previous int64
-	var previousConfig *schedulepb.Schedule
+	var newest int64
+	var suspendedBefore bool
+	var previousLive *schedulepb.Schedule
+	configs := make(map[int64]*schedulepb.Schedule)
+	markers := make(map[int64]*schedulerpb.ScheduleVersion)
 	return func(d *schedulertest.Driver) {
 		rt.Helper()
 		d.ReadScheduler(func(s *scheduler.Scheduler, ctx chasm.Context) {
-			current := s.GetCurrentVersion()
-			if current < previous {
-				rt.Fatalf("version went down from %d to %d", previous, current)
-			}
-			var expected []int64
-			for number := max(1, current-int64(maxPastVersions)); number <= current; number++ {
-				expected = append(expected, number)
-			}
-			if stored := slices.Sorted(maps.Keys(s.Versions)); !slices.Equal(expected, stored) {
-				rt.Fatalf("stored versions %v, want %v", stored, expected)
-			}
-			if current == 0 {
+			live := common.CloneProto(s.GetSchedule())
+			live.State = nil
+			liveChanged := !proto.Equal(previousLive, live)
+			previousLive = live
+			stored := slices.Sorted(maps.Keys(s.Versions))
+			state, current := s.GetVersioning(), s.GetCurrentVersion()
+			suspendedBefore = suspendedBefore || state == schedulerpb.VERSIONING_STATE_SUSPENDED
+
+			if state == schedulerpb.VERSIONING_STATE_UNSPECIFIED {
+				if current != 0 || len(stored) > 0 {
+					rt.Fatalf("versioning was never on, but current version is %d and stored versions are %v", current, stored)
+				}
 				return
 			}
-			if newest := s.Versions[current].Get(ctx); newest.GetContent() != nil {
-				rt.Fatalf("newest version %d stores a second copy of the live config: %v", current, newest)
-			}
-			if current > previous && previous > 0 {
-				if past := s.Versions[previous].Get(ctx).GetConfig(); !proto.Equal(previousConfig, past) {
-					rt.Fatalf("version %d is %v, but its config was %v", previous, past, previousConfig)
+			if !suspendedBefore {
+				var expected []int64
+				for number := max(1, current-int64(maxPastVersions)); number <= current; number++ {
+					expected = append(expected, number)
+				}
+				if !slices.Equal(expected, stored) {
+					rt.Fatalf("stored versions %v, want %v", stored, expected)
 				}
 			}
-			previous = current
-			previousConfig = common.CloneProto(s.GetSchedule())
-			previousConfig.State = nil
+			if len(stored) > maxPastVersions+4 {
+				rt.Fatalf("%d stored versions with a limit of %d", len(stored), maxPastVersions)
+			}
+
+			previousNewest := newest
+			newest = slices.Max(stored)
+			if newest < previousNewest || newest > previousNewest+1 {
+				rt.Fatalf("newest version went from %d to %d", previousNewest, newest)
+			}
+			var openMarkers, unset []int64
+			for _, number := range stored {
+				version := common.CloneProto(s.Versions[number].Get(ctx).ScheduleVersion)
+				if marker := version.GetSuspendMarker(); marker != nil {
+					if marker.GetResumeTime() == nil {
+						openMarkers = append(openMarkers, number)
+					}
+					marker.ResumeTime = nil
+					if number == newest && newest > previousNewest {
+						markers[number] = version
+					}
+					if !proto.Equal(markers[number], version) {
+						rt.Fatalf("marker %d is %v, but it was %v", number, version, markers[number])
+					}
+					continue
+				}
+				config := version.GetConfig()
+				if config == nil {
+					unset = append(unset, number)
+					config = live
+				}
+				if number == newest && newest > previousNewest {
+					configs[number] = common.CloneProto(config)
+				}
+				if !proto.Equal(configs[number], config) {
+					rt.Fatalf("version %d is %v, but its config was %v", number, config, configs[number])
+				}
+			}
+
+			if state == schedulerpb.VERSIONING_STATE_SUSPENDED {
+				if !slices.Equal(openMarkers, []int64{newest}) {
+					rt.Fatalf("suspended with newest version %d, but open markers are %v", newest, openMarkers)
+				}
+				if len(unset) > 0 && !slices.Equal(unset, []int64{current}) {
+					rt.Fatalf("versions %v store no config, but the current version is %d", unset, current)
+				}
+				return
+			}
+			if len(openMarkers) > 0 {
+				rt.Fatalf("versioning is on, but markers %v are open", openMarkers)
+			}
+			if !slices.Equal(unset, []int64{current}) {
+				rt.Fatalf("versions %v store no config, but the live version is %d", unset, current)
+			}
+			if liveChanged && current != newest {
+				rt.Fatalf("config changed, but the live version is %d and the newest is %d", current, newest)
+			}
 		})
 	}
 }

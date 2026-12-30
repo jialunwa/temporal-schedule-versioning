@@ -110,6 +110,12 @@ func updateScheduleRequest(schedule *schedulepb.Schedule, enableVersioning bool)
 	}
 }
 
+func suspendVersioningRequest(schedule *schedulepb.Schedule) *schedulerpb.UpdateScheduleRequest {
+	req := updateScheduleRequest(schedule, false)
+	req.SuspendVersioning = true
+	return req
+}
+
 func configVersion(number int64, createTime time.Time, schedule *schedulepb.Schedule) *schedulerpb.ScheduleVersion {
 	config := common.CloneProto(schedule)
 	config.State = nil
@@ -122,6 +128,20 @@ func configVersion(number int64, createTime time.Time, schedule *schedulepb.Sche
 
 func newestVersion(number int64, createTime time.Time) *schedulerpb.ScheduleVersion {
 	return &schedulerpb.ScheduleVersion{Version: number, CreateTime: timestamppb.New(createTime)}
+}
+
+func suspendMarker(number int64, createTime time.Time) *schedulerpb.ScheduleVersion {
+	return &schedulerpb.ScheduleVersion{
+		Version:    number,
+		CreateTime: timestamppb.New(createTime),
+		Content:    &schedulerpb.ScheduleVersion_SuspendMarker{SuspendMarker: &schedulerpb.SuspendMarker{}},
+	}
+}
+
+func resumedSuspendMarker(number int64, createTime, resumeTime time.Time) *schedulerpb.ScheduleVersion {
+	marker := suspendMarker(number, createTime)
+	marker.GetSuspendMarker().ResumeTime = timestamppb.New(resumeTime)
+	return marker
 }
 
 func versionNumbers(sched *scheduler.Scheduler) []int64 {
@@ -506,6 +526,23 @@ func (e *testEnv) updateSchedule(schedule *schedulepb.Schedule, enableVersioning
 	_, err := e.Scheduler.Update(e.MutableContext(), updateScheduleRequest(schedule, enableVersioning))
 	require.NoError(e.t, err)
 	require.NoError(e.t, e.CloseTransaction())
+}
+
+func (e *testEnv) suspendVersioning() {
+	e.t.Helper()
+	_, err := e.Scheduler.Update(e.MutableContext(), suspendVersioningRequest(e.Scheduler.GetSchedule()))
+	require.NoError(e.t, err)
+	require.NoError(e.t, e.CloseTransaction())
+}
+
+func (e *testEnv) turnVersioningOn() {
+	e.t.Helper()
+	e.updateSchedule(e.Scheduler.GetSchedule(), true)
+}
+
+func (e *testEnv) requireVersions(expected ...*schedulerpb.ScheduleVersion) {
+	e.t.Helper()
+	protorequire.ProtoSliceEqual(e.t, expected, storedVersions(e.Scheduler, e.ReadContext()))
 }
 
 func (e *testEnv) requireConfigVersions(configs ...*schedulepb.Schedule) {

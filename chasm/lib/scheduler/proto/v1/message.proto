@@ -62,23 +62,27 @@ message SchedulerState {
   // Whether changes to the schedule's config are kept as versions.
   VersioningState versioning = 14;
 
-  // Number of the newest version. Zero while versioning is off.
+  // Number of the version that holds the schedule's config, or of the close marker
+  // once the schedule is deleted. While versioning is suspended, the config can be
+  // newer than this version. Zero if versioning was never on.
   int64 current_version = 15;
 }
 
 enum VersioningState {
-  // Versioning is off.
+  // Versioning was never on.
   VERSIONING_STATE_UNSPECIFIED = 0;
   VERSIONING_STATE_ENABLED = 1;
+  // Past versions are kept, but config changes don't add new ones.
+  VERSIONING_STATE_SUSPENDED = 2;
 }
 
 message ScheduleVersion {
   // Counts up from 1 and never goes back down.
   int64 version = 1;
 
-  // When this became the newest version. If the schedule opted in after it was
-  // created, version 1 has the time of the last update before that or, without
-  // one, the schedule's create time.
+  // When this version was added. If turning versioning on or back on added it, this
+  // is the time of the last update or patch before that or, without one, the
+  // schedule's create time.
   google.protobuf.Timestamp create_time = 2;
 
   // Unset on the schedule's last config, because the schedule itself holds it.
@@ -89,7 +93,15 @@ message ScheduleVersion {
 
     // Set when this version closed the schedule instead of changing its config.
     CloseMarker close_marker = 4;
+
+    // Set when this version suspended versioning instead of changing the config.
+    SuspendMarker suspend_marker = 5;
   }
+}
+
+message SuspendMarker {
+  // When versioning was turned back on. Unset while it is still suspended.
+  google.protobuf.Timestamp resume_time = 1;
 }
 
 message CloseMarker {

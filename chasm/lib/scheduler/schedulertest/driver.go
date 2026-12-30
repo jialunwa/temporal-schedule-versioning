@@ -23,6 +23,7 @@ import (
 	"go.temporal.io/server/chasm/chasmtest"
 	"go.temporal.io/server/chasm/lib/scheduler"
 	schedulerpb "go.temporal.io/server/chasm/lib/scheduler/gen/schedulerpb/v1"
+	"go.temporal.io/server/common"
 	"go.temporal.io/server/common/clock"
 	"go.temporal.io/server/common/log"
 	"go.temporal.io/server/common/metrics"
@@ -656,8 +657,39 @@ func (d *Driver) Patch(patch *schedulepb.SchedulePatch) error {
 	return err
 }
 
-// Update replaces the schedule, and turns versioning on if enableVersioning is set.
-func (d *Driver) Update(schedule *schedulepb.Schedule, enableVersioning bool) error {
+func (d *Driver) Update(schedule *schedulepb.Schedule) error {
+	d.T.Helper()
+	return d.update(&schedulerpb.UpdateScheduleRequest{
+		FrontendRequest: &workflowservice.UpdateScheduleRequest{Schedule: schedule},
+	})
+}
+
+func (d *Driver) TurnVersioningOn() error {
+	d.T.Helper()
+	return d.update(&schedulerpb.UpdateScheduleRequest{
+		FrontendRequest:  &workflowservice.UpdateScheduleRequest{Schedule: d.schedule()},
+		EnableVersioning: true,
+	})
+}
+
+func (d *Driver) SuspendVersioning() error {
+	d.T.Helper()
+	return d.update(&schedulerpb.UpdateScheduleRequest{
+		FrontendRequest:   &workflowservice.UpdateScheduleRequest{Schedule: d.schedule()},
+		SuspendVersioning: true,
+	})
+}
+
+func (d *Driver) schedule() *schedulepb.Schedule {
+	d.T.Helper()
+	var schedule *schedulepb.Schedule
+	d.ReadScheduler(func(s *scheduler.Scheduler, _ chasm.Context) {
+		schedule = common.CloneProto(s.GetSchedule())
+	})
+	return schedule
+}
+
+func (d *Driver) update(req *schedulerpb.UpdateScheduleRequest) error {
 	d.T.Helper()
 	engineCtx := chasm.NewEngineContext(context.Background(), d.Engine)
 	_, err := d.Engine.UpdateComponent(engineCtx, d.ref, func(mctx chasm.MutableContext, c chasm.Component) error {
@@ -665,15 +697,7 @@ func (d *Driver) Update(schedule *schedulepb.Schedule, enableVersioning bool) er
 		if !ok {
 			return fmt.Errorf("root component is %T, want *scheduler.Scheduler", c)
 		}
-		_, uerr := s.Update(mctx, &schedulerpb.UpdateScheduleRequest{
-			NamespaceId: NamespaceID,
-			FrontendRequest: &workflowservice.UpdateScheduleRequest{
-				Namespace:  Namespace,
-				ScheduleId: ScheduleID,
-				Schedule:   schedule,
-			},
-			EnableVersioning: enableVersioning,
-		})
+		_, uerr := s.Update(mctx, req)
 		return uerr
 	})
 	if err == nil && d.AfterStep != nil {

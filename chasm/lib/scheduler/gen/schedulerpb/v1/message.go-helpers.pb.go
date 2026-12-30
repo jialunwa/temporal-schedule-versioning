@@ -81,6 +81,43 @@ func (this *ScheduleVersion) Equal(that interface{}) bool {
 	return proto.Equal(this, that1)
 }
 
+// Marshal an object of type SuspendMarker to the protobuf v3 wire format
+func (val *SuspendMarker) Marshal() ([]byte, error) {
+	return proto.Marshal(val)
+}
+
+// Unmarshal an object of type SuspendMarker from the protobuf v3 wire format
+func (val *SuspendMarker) Unmarshal(buf []byte) error {
+	return proto.Unmarshal(buf, val)
+}
+
+// Size returns the size of the object, in bytes, once serialized
+func (val *SuspendMarker) Size() int {
+	return proto.Size(val)
+}
+
+// Equal returns whether two SuspendMarker values are equivalent by recursively
+// comparing the message's fields.
+// For more information see the documentation for
+// https://pkg.go.dev/google.golang.org/protobuf/proto#Equal
+func (this *SuspendMarker) Equal(that interface{}) bool {
+	if that == nil {
+		return this == nil
+	}
+
+	var that1 *SuspendMarker
+	switch t := that.(type) {
+	case *SuspendMarker:
+		that1 = t
+	case SuspendMarker:
+		that1 = &t
+	default:
+		return false
+	}
+
+	return proto.Equal(this, that1)
+}
+
 // Marshal an object of type CloseMarker to the protobuf v3 wire format
 func (val *CloseMarker) Marshal() ([]byte, error) {
 	return proto.Marshal(val)
@@ -418,6 +455,7 @@ var (
 	VersioningState_shorthandValue = map[string]int32{
 		"Unspecified": 0,
 		"Enabled":     1,
+		"Suspended":   2,
 	}
 )
 

@@ -31,9 +31,11 @@ const (
 type VersioningState int32
 
 const (
-	// Versioning is off.
+	// Versioning was never on.
 	VERSIONING_STATE_UNSPECIFIED VersioningState = 0
 	VERSIONING_STATE_ENABLED     VersioningState = 1
+	// Past versions are kept, but config changes don't add new ones.
+	VERSIONING_STATE_SUSPENDED VersioningState = 2
 )
 
 // Enum value maps for VersioningState.
@@ -41,10 +43,12 @@ var (
 	VersioningState_name = map[int32]string{
 		0: "VERSIONING_STATE_UNSPECIFIED",
 		1: "VERSIONING_STATE_ENABLED",
+		2: "VERSIONING_STATE_SUSPENDED",
 	}
 	VersioningState_value = map[string]int32{
 		"VERSIONING_STATE_UNSPECIFIED": 0,
 		"VERSIONING_STATE_ENABLED":     1,
+		"VERSIONING_STATE_SUSPENDED":   2,
 	}
 )
 
@@ -60,6 +64,8 @@ func (x VersioningState) String() string {
 		return "Unspecified"
 	case VERSIONING_STATE_ENABLED:
 		return "Enabled"
+	case VERSIONING_STATE_SUSPENDED:
+		return "Suspended"
 	default:
 		return strconv.Itoa(int(x))
 	}
@@ -181,7 +187,9 @@ type SchedulerState struct {
 	LastEventTime *timestamppb.Timestamp `protobuf:"bytes,13,opt,name=last_event_time,json=lastEventTime,proto3" json:"last_event_time,omitempty"`
 	// Whether changes to the schedule's config are kept as versions.
 	Versioning VersioningState `protobuf:"varint,14,opt,name=versioning,proto3,enum=temporal.server.chasm.lib.scheduler.proto.v1.VersioningState" json:"versioning,omitempty"`
-	// Number of the newest version. Zero while versioning is off.
+	// Number of the version that holds the schedule's config, or of the close marker
+	// once the schedule is deleted. While versioning is suspended, the config can be
+	// newer than this version. Zero if versioning was never on.
 	CurrentVersion int64 `protobuf:"varint,15,opt,name=current_version,json=currentVersion,proto3" json:"current_version,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
@@ -312,9 +320,9 @@ type ScheduleVersion struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Counts up from 1 and never goes back down.
 	Version int64 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
-	// When this became the newest version. If the schedule opted in after it was
-	// created, version 1 has the time of the last update before that or, without
-	// one, the schedule's create time.
+	// When this version was added. If turning versioning on or back on added it, this
+	// is the time of the last update or patch before that or, without one, the
+	// schedule's create time.
 	CreateTime *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=create_time,json=createTime,proto3" json:"create_time,omitempty"`
 	// Unset on the schedule's last config, because the schedule itself holds it.
 	// It's filled in when that config is replaced or the schedule is re-created.
@@ -323,6 +331,7 @@ type ScheduleVersion struct {
 	//
 	//	*ScheduleVersion_Config
 	//	*ScheduleVersion_CloseMarker
+	//	*ScheduleVersion_SuspendMarker
 	Content       isScheduleVersion_Content `protobuf_oneof:"content"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -397,6 +406,15 @@ func (x *ScheduleVersion) GetCloseMarker() *CloseMarker {
 	return nil
 }
 
+func (x *ScheduleVersion) GetSuspendMarker() *SuspendMarker {
+	if x != nil {
+		if x, ok := x.Content.(*ScheduleVersion_SuspendMarker); ok {
+			return x.SuspendMarker
+		}
+	}
+	return nil
+}
+
 type isScheduleVersion_Content interface {
 	isScheduleVersion_Content()
 }
@@ -411,9 +429,61 @@ type ScheduleVersion_CloseMarker struct {
 	CloseMarker *CloseMarker `protobuf:"bytes,4,opt,name=close_marker,json=closeMarker,proto3,oneof"`
 }
 
+type ScheduleVersion_SuspendMarker struct {
+	// Set when this version suspended versioning instead of changing the config.
+	SuspendMarker *SuspendMarker `protobuf:"bytes,5,opt,name=suspend_marker,json=suspendMarker,proto3,oneof"`
+}
+
 func (*ScheduleVersion_Config) isScheduleVersion_Content() {}
 
 func (*ScheduleVersion_CloseMarker) isScheduleVersion_Content() {}
+
+func (*ScheduleVersion_SuspendMarker) isScheduleVersion_Content() {}
+
+type SuspendMarker struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// When versioning was turned back on. Unset while it is still suspended.
+	ResumeTime    *timestamppb.Timestamp `protobuf:"bytes,1,opt,name=resume_time,json=resumeTime,proto3" json:"resume_time,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SuspendMarker) Reset() {
+	*x = SuspendMarker{}
+	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SuspendMarker) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SuspendMarker) ProtoMessage() {}
+
+func (x *SuspendMarker) ProtoReflect() protoreflect.Message {
+	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SuspendMarker.ProtoReflect.Descriptor instead.
+func (*SuspendMarker) Descriptor() ([]byte, []int) {
+	return file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *SuspendMarker) GetResumeTime() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ResumeTime
+	}
+	return nil
+}
 
 type CloseMarker struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -425,7 +495,7 @@ type CloseMarker struct {
 
 func (x *CloseMarker) Reset() {
 	*x = CloseMarker{}
-	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[2]
+	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -437,7 +507,7 @@ func (x *CloseMarker) String() string {
 func (*CloseMarker) ProtoMessage() {}
 
 func (x *CloseMarker) ProtoReflect() protoreflect.Message {
-	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[2]
+	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -450,7 +520,7 @@ func (x *CloseMarker) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CloseMarker.ProtoReflect.Descriptor instead.
 func (*CloseMarker) Descriptor() ([]byte, []int) {
-	return file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_rawDescGZIP(), []int{2}
+	return file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *CloseMarker) GetKind() CloseKind {
@@ -474,7 +544,7 @@ type WorkflowMigrationState struct {
 
 func (x *WorkflowMigrationState) Reset() {
 	*x = WorkflowMigrationState{}
-	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[3]
+	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -486,7 +556,7 @@ func (x *WorkflowMigrationState) String() string {
 func (*WorkflowMigrationState) ProtoMessage() {}
 
 func (x *WorkflowMigrationState) ProtoReflect() protoreflect.Message {
-	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[3]
+	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -499,7 +569,7 @@ func (x *WorkflowMigrationState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkflowMigrationState.ProtoReflect.Descriptor instead.
 func (*WorkflowMigrationState) Descriptor() ([]byte, []int) {
-	return file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_rawDescGZIP(), []int{3}
+	return file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *WorkflowMigrationState) GetPreMigrationPaused() bool {
@@ -534,7 +604,7 @@ type GeneratorState struct {
 
 func (x *GeneratorState) Reset() {
 	*x = GeneratorState{}
-	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[4]
+	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -546,7 +616,7 @@ func (x *GeneratorState) String() string {
 func (*GeneratorState) ProtoMessage() {}
 
 func (x *GeneratorState) ProtoReflect() protoreflect.Message {
-	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[4]
+	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -559,7 +629,7 @@ func (x *GeneratorState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GeneratorState.ProtoReflect.Descriptor instead.
 func (*GeneratorState) Descriptor() ([]byte, []int) {
-	return file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_rawDescGZIP(), []int{4}
+	return file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *GeneratorState) GetLastProcessedTime() *timestamppb.Timestamp {
@@ -604,7 +674,7 @@ type InvokerState struct {
 
 func (x *InvokerState) Reset() {
 	*x = InvokerState{}
-	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[5]
+	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -616,7 +686,7 @@ func (x *InvokerState) String() string {
 func (*InvokerState) ProtoMessage() {}
 
 func (x *InvokerState) ProtoReflect() protoreflect.Message {
-	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[5]
+	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -629,7 +699,7 @@ func (x *InvokerState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InvokerState.ProtoReflect.Descriptor instead.
 func (*InvokerState) Descriptor() ([]byte, []int) {
-	return file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_rawDescGZIP(), []int{5}
+	return file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *InvokerState) GetBufferedStarts() []*v11.BufferedStart {
@@ -690,7 +760,7 @@ type BackfillerState struct {
 
 func (x *BackfillerState) Reset() {
 	*x = BackfillerState{}
-	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[6]
+	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -702,7 +772,7 @@ func (x *BackfillerState) String() string {
 func (*BackfillerState) ProtoMessage() {}
 
 func (x *BackfillerState) ProtoReflect() protoreflect.Message {
-	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[6]
+	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -715,7 +785,7 @@ func (x *BackfillerState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BackfillerState.ProtoReflect.Descriptor instead.
 func (*BackfillerState) Descriptor() ([]byte, []int) {
-	return file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_rawDescGZIP(), []int{6}
+	return file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *BackfillerState) GetRequest() isBackfillerState_Request {
@@ -800,7 +870,7 @@ type LastCompletionResult struct {
 
 func (x *LastCompletionResult) Reset() {
 	*x = LastCompletionResult{}
-	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[7]
+	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -812,7 +882,7 @@ func (x *LastCompletionResult) String() string {
 func (*LastCompletionResult) ProtoMessage() {}
 
 func (x *LastCompletionResult) ProtoReflect() protoreflect.Message {
-	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[7]
+	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -825,7 +895,7 @@ func (x *LastCompletionResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LastCompletionResult.ProtoReflect.Descriptor instead.
 func (*LastCompletionResult) Descriptor() ([]byte, []int) {
-	return file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_rawDescGZIP(), []int{7}
+	return file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *LastCompletionResult) GetSuccess() *v12.Payload {
@@ -860,7 +930,7 @@ type SchedulerMigrationState struct {
 
 func (x *SchedulerMigrationState) Reset() {
 	*x = SchedulerMigrationState{}
-	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[8]
+	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -872,7 +942,7 @@ func (x *SchedulerMigrationState) String() string {
 func (*SchedulerMigrationState) ProtoMessage() {}
 
 func (x *SchedulerMigrationState) ProtoReflect() protoreflect.Message {
-	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[8]
+	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -885,7 +955,7 @@ func (x *SchedulerMigrationState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SchedulerMigrationState.ProtoReflect.Descriptor instead.
 func (*SchedulerMigrationState) Descriptor() ([]byte, []int) {
-	return file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_rawDescGZIP(), []int{8}
+	return file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *SchedulerMigrationState) GetSchedulerState() *SchedulerState {
@@ -949,7 +1019,7 @@ type EventLog struct {
 
 func (x *EventLog) Reset() {
 	*x = EventLog{}
-	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[9]
+	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -961,7 +1031,7 @@ func (x *EventLog) String() string {
 func (*EventLog) ProtoMessage() {}
 
 func (x *EventLog) ProtoReflect() protoreflect.Message {
-	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[9]
+	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -974,7 +1044,7 @@ func (x *EventLog) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventLog.ProtoReflect.Descriptor instead.
 func (*EventLog) Descriptor() ([]byte, []int) {
-	return file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_rawDescGZIP(), []int{9}
+	return file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *EventLog) GetEvents() []*Event {
@@ -994,7 +1064,7 @@ type Event struct {
 
 func (x *Event) Reset() {
 	*x = Event{}
-	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[10]
+	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1006,7 +1076,7 @@ func (x *Event) String() string {
 func (*Event) ProtoMessage() {}
 
 func (x *Event) ProtoReflect() protoreflect.Message {
-	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[10]
+	mi := &file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1019,7 +1089,7 @@ func (x *Event) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Event.ProtoReflect.Descriptor instead.
 func (*Event) Descriptor() ([]byte, []int) {
-	return file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_rawDescGZIP(), []int{10}
+	return file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *Event) GetTime() *timestamppb.Timestamp {
@@ -1058,14 +1128,18 @@ const file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_rawDesc = 
 	"\n" +
 	"versioning\x18\x0e \x01(\x0e2=.temporal.server.chasm.lib.scheduler.proto.v1.VersioningStateR\n" +
 	"versioning\x12'\n" +
-	"\x0fcurrent_version\x18\x0f \x01(\x03R\x0ecurrentVersion\"\x91\x02\n" +
+	"\x0fcurrent_version\x18\x0f \x01(\x03R\x0ecurrentVersion\"\xf7\x02\n" +
 	"\x0fScheduleVersion\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\x03R\aversion\x12;\n" +
 	"\vcreate_time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"createTime\x12<\n" +
 	"\x06config\x18\x03 \x01(\v2\".temporal.api.schedule.v1.ScheduleH\x00R\x06config\x12^\n" +
-	"\fclose_marker\x18\x04 \x01(\v29.temporal.server.chasm.lib.scheduler.proto.v1.CloseMarkerH\x00R\vcloseMarkerB\t\n" +
-	"\acontent\"Z\n" +
+	"\fclose_marker\x18\x04 \x01(\v29.temporal.server.chasm.lib.scheduler.proto.v1.CloseMarkerH\x00R\vcloseMarker\x12d\n" +
+	"\x0esuspend_marker\x18\x05 \x01(\v2;.temporal.server.chasm.lib.scheduler.proto.v1.SuspendMarkerH\x00R\rsuspendMarkerB\t\n" +
+	"\acontent\"L\n" +
+	"\rSuspendMarker\x12;\n" +
+	"\vresume_time\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
+	"resumeTime\"Z\n" +
 	"\vCloseMarker\x12K\n" +
 	"\x04kind\x18\x01 \x01(\x0e27.temporal.server.chasm.lib.scheduler.proto.v1.CloseKindR\x04kind\"z\n" +
 	"\x16WorkflowMigrationState\x120\n" +
@@ -1114,10 +1188,11 @@ const file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_rawDesc = 
 	"\x06events\x18\x01 \x03(\v23.temporal.server.chasm.lib.scheduler.proto.v1.EventR\x06events\"Q\n" +
 	"\x05Event\x12.\n" +
 	"\x04time\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\x04time\x12\x18\n" +
-	"\amessage\x18\x02 \x01(\tR\amessage*Q\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage*q\n" +
 	"\x0fVersioningState\x12 \n" +
 	"\x1cVERSIONING_STATE_UNSPECIFIED\x10\x00\x12\x1c\n" +
-	"\x18VERSIONING_STATE_ENABLED\x10\x01*>\n" +
+	"\x18VERSIONING_STATE_ENABLED\x10\x01\x12\x1e\n" +
+	"\x1aVERSIONING_STATE_SUSPENDED\x10\x02*>\n" +
 	"\tCloseKind\x12\x1a\n" +
 	"\x16CLOSE_KIND_UNSPECIFIED\x10\x00\x12\x15\n" +
 	"\x11CLOSE_KIND_DELETE\x10\x01BGZEgo.temporal.io/server/chasm/lib/scheduler/gen/schedulerpb;schedulerpbb\x06proto3"
@@ -1135,74 +1210,77 @@ func file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_rawDescGZIP
 }
 
 var file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
 var file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_goTypes = []any{
 	(VersioningState)(0),                 // 0: temporal.server.chasm.lib.scheduler.proto.v1.VersioningState
 	(CloseKind)(0),                       // 1: temporal.server.chasm.lib.scheduler.proto.v1.CloseKind
 	(*SchedulerState)(nil),               // 2: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerState
 	(*ScheduleVersion)(nil),              // 3: temporal.server.chasm.lib.scheduler.proto.v1.ScheduleVersion
-	(*CloseMarker)(nil),                  // 4: temporal.server.chasm.lib.scheduler.proto.v1.CloseMarker
-	(*WorkflowMigrationState)(nil),       // 5: temporal.server.chasm.lib.scheduler.proto.v1.WorkflowMigrationState
-	(*GeneratorState)(nil),               // 6: temporal.server.chasm.lib.scheduler.proto.v1.GeneratorState
-	(*InvokerState)(nil),                 // 7: temporal.server.chasm.lib.scheduler.proto.v1.InvokerState
-	(*BackfillerState)(nil),              // 8: temporal.server.chasm.lib.scheduler.proto.v1.BackfillerState
-	(*LastCompletionResult)(nil),         // 9: temporal.server.chasm.lib.scheduler.proto.v1.LastCompletionResult
-	(*SchedulerMigrationState)(nil),      // 10: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerMigrationState
-	(*EventLog)(nil),                     // 11: temporal.server.chasm.lib.scheduler.proto.v1.EventLog
-	(*Event)(nil),                        // 12: temporal.server.chasm.lib.scheduler.proto.v1.Event
-	nil,                                  // 13: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerMigrationState.BackfillersEntry
-	nil,                                  // 14: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerMigrationState.SearchAttributesEntry
-	nil,                                  // 15: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerMigrationState.MemoEntry
-	(*v1.Schedule)(nil),                  // 16: temporal.api.schedule.v1.Schedule
-	(*v1.ScheduleInfo)(nil),              // 17: temporal.api.schedule.v1.ScheduleInfo
-	(*timestamppb.Timestamp)(nil),        // 18: google.protobuf.Timestamp
-	(*v11.BufferedStart)(nil),            // 19: temporal.server.api.schedule.v1.BufferedStart
-	(*v12.WorkflowExecution)(nil),        // 20: temporal.api.common.v1.WorkflowExecution
-	(*v1.BackfillRequest)(nil),           // 21: temporal.api.schedule.v1.BackfillRequest
-	(*v1.TriggerImmediatelyRequest)(nil), // 22: temporal.api.schedule.v1.TriggerImmediatelyRequest
-	(*v12.Payload)(nil),                  // 23: temporal.api.common.v1.Payload
-	(*v13.Failure)(nil),                  // 24: temporal.api.failure.v1.Failure
+	(*SuspendMarker)(nil),                // 4: temporal.server.chasm.lib.scheduler.proto.v1.SuspendMarker
+	(*CloseMarker)(nil),                  // 5: temporal.server.chasm.lib.scheduler.proto.v1.CloseMarker
+	(*WorkflowMigrationState)(nil),       // 6: temporal.server.chasm.lib.scheduler.proto.v1.WorkflowMigrationState
+	(*GeneratorState)(nil),               // 7: temporal.server.chasm.lib.scheduler.proto.v1.GeneratorState
+	(*InvokerState)(nil),                 // 8: temporal.server.chasm.lib.scheduler.proto.v1.InvokerState
+	(*BackfillerState)(nil),              // 9: temporal.server.chasm.lib.scheduler.proto.v1.BackfillerState
+	(*LastCompletionResult)(nil),         // 10: temporal.server.chasm.lib.scheduler.proto.v1.LastCompletionResult
+	(*SchedulerMigrationState)(nil),      // 11: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerMigrationState
+	(*EventLog)(nil),                     // 12: temporal.server.chasm.lib.scheduler.proto.v1.EventLog
+	(*Event)(nil),                        // 13: temporal.server.chasm.lib.scheduler.proto.v1.Event
+	nil,                                  // 14: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerMigrationState.BackfillersEntry
+	nil,                                  // 15: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerMigrationState.SearchAttributesEntry
+	nil,                                  // 16: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerMigrationState.MemoEntry
+	(*v1.Schedule)(nil),                  // 17: temporal.api.schedule.v1.Schedule
+	(*v1.ScheduleInfo)(nil),              // 18: temporal.api.schedule.v1.ScheduleInfo
+	(*timestamppb.Timestamp)(nil),        // 19: google.protobuf.Timestamp
+	(*v11.BufferedStart)(nil),            // 20: temporal.server.api.schedule.v1.BufferedStart
+	(*v12.WorkflowExecution)(nil),        // 21: temporal.api.common.v1.WorkflowExecution
+	(*v1.BackfillRequest)(nil),           // 22: temporal.api.schedule.v1.BackfillRequest
+	(*v1.TriggerImmediatelyRequest)(nil), // 23: temporal.api.schedule.v1.TriggerImmediatelyRequest
+	(*v12.Payload)(nil),                  // 24: temporal.api.common.v1.Payload
+	(*v13.Failure)(nil),                  // 25: temporal.api.failure.v1.Failure
 }
 var file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_depIdxs = []int32{
-	16, // 0: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerState.schedule:type_name -> temporal.api.schedule.v1.Schedule
-	17, // 1: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerState.info:type_name -> temporal.api.schedule.v1.ScheduleInfo
-	5,  // 2: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerState.workflow_migration:type_name -> temporal.server.chasm.lib.scheduler.proto.v1.WorkflowMigrationState
-	18, // 3: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerState.idle_close_time:type_name -> google.protobuf.Timestamp
-	18, // 4: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerState.last_event_time:type_name -> google.protobuf.Timestamp
+	17, // 0: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerState.schedule:type_name -> temporal.api.schedule.v1.Schedule
+	18, // 1: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerState.info:type_name -> temporal.api.schedule.v1.ScheduleInfo
+	6,  // 2: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerState.workflow_migration:type_name -> temporal.server.chasm.lib.scheduler.proto.v1.WorkflowMigrationState
+	19, // 3: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerState.idle_close_time:type_name -> google.protobuf.Timestamp
+	19, // 4: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerState.last_event_time:type_name -> google.protobuf.Timestamp
 	0,  // 5: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerState.versioning:type_name -> temporal.server.chasm.lib.scheduler.proto.v1.VersioningState
-	18, // 6: temporal.server.chasm.lib.scheduler.proto.v1.ScheduleVersion.create_time:type_name -> google.protobuf.Timestamp
-	16, // 7: temporal.server.chasm.lib.scheduler.proto.v1.ScheduleVersion.config:type_name -> temporal.api.schedule.v1.Schedule
-	4,  // 8: temporal.server.chasm.lib.scheduler.proto.v1.ScheduleVersion.close_marker:type_name -> temporal.server.chasm.lib.scheduler.proto.v1.CloseMarker
-	1,  // 9: temporal.server.chasm.lib.scheduler.proto.v1.CloseMarker.kind:type_name -> temporal.server.chasm.lib.scheduler.proto.v1.CloseKind
-	18, // 10: temporal.server.chasm.lib.scheduler.proto.v1.GeneratorState.last_processed_time:type_name -> google.protobuf.Timestamp
-	18, // 11: temporal.server.chasm.lib.scheduler.proto.v1.GeneratorState.future_action_times:type_name -> google.protobuf.Timestamp
-	18, // 12: temporal.server.chasm.lib.scheduler.proto.v1.GeneratorState.last_processed_task_time:type_name -> google.protobuf.Timestamp
-	19, // 13: temporal.server.chasm.lib.scheduler.proto.v1.InvokerState.buffered_starts:type_name -> temporal.server.api.schedule.v1.BufferedStart
-	20, // 14: temporal.server.chasm.lib.scheduler.proto.v1.InvokerState.cancel_workflows:type_name -> temporal.api.common.v1.WorkflowExecution
-	20, // 15: temporal.server.chasm.lib.scheduler.proto.v1.InvokerState.terminate_workflows:type_name -> temporal.api.common.v1.WorkflowExecution
-	18, // 16: temporal.server.chasm.lib.scheduler.proto.v1.InvokerState.last_processed_time:type_name -> google.protobuf.Timestamp
-	21, // 17: temporal.server.chasm.lib.scheduler.proto.v1.BackfillerState.backfill_request:type_name -> temporal.api.schedule.v1.BackfillRequest
-	22, // 18: temporal.server.chasm.lib.scheduler.proto.v1.BackfillerState.trigger_request:type_name -> temporal.api.schedule.v1.TriggerImmediatelyRequest
-	18, // 19: temporal.server.chasm.lib.scheduler.proto.v1.BackfillerState.last_processed_time:type_name -> google.protobuf.Timestamp
-	23, // 20: temporal.server.chasm.lib.scheduler.proto.v1.LastCompletionResult.success:type_name -> temporal.api.common.v1.Payload
-	24, // 21: temporal.server.chasm.lib.scheduler.proto.v1.LastCompletionResult.failure:type_name -> temporal.api.failure.v1.Failure
-	2,  // 22: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerMigrationState.scheduler_state:type_name -> temporal.server.chasm.lib.scheduler.proto.v1.SchedulerState
-	6,  // 23: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerMigrationState.generator_state:type_name -> temporal.server.chasm.lib.scheduler.proto.v1.GeneratorState
-	7,  // 24: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerMigrationState.invoker_state:type_name -> temporal.server.chasm.lib.scheduler.proto.v1.InvokerState
-	13, // 25: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerMigrationState.backfillers:type_name -> temporal.server.chasm.lib.scheduler.proto.v1.SchedulerMigrationState.BackfillersEntry
-	9,  // 26: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerMigrationState.last_completion_result:type_name -> temporal.server.chasm.lib.scheduler.proto.v1.LastCompletionResult
-	14, // 27: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerMigrationState.search_attributes:type_name -> temporal.server.chasm.lib.scheduler.proto.v1.SchedulerMigrationState.SearchAttributesEntry
-	15, // 28: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerMigrationState.memo:type_name -> temporal.server.chasm.lib.scheduler.proto.v1.SchedulerMigrationState.MemoEntry
-	12, // 29: temporal.server.chasm.lib.scheduler.proto.v1.EventLog.events:type_name -> temporal.server.chasm.lib.scheduler.proto.v1.Event
-	18, // 30: temporal.server.chasm.lib.scheduler.proto.v1.Event.time:type_name -> google.protobuf.Timestamp
-	8,  // 31: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerMigrationState.BackfillersEntry.value:type_name -> temporal.server.chasm.lib.scheduler.proto.v1.BackfillerState
-	23, // 32: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerMigrationState.SearchAttributesEntry.value:type_name -> temporal.api.common.v1.Payload
-	23, // 33: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerMigrationState.MemoEntry.value:type_name -> temporal.api.common.v1.Payload
-	34, // [34:34] is the sub-list for method output_type
-	34, // [34:34] is the sub-list for method input_type
-	34, // [34:34] is the sub-list for extension type_name
-	34, // [34:34] is the sub-list for extension extendee
-	0,  // [0:34] is the sub-list for field type_name
+	19, // 6: temporal.server.chasm.lib.scheduler.proto.v1.ScheduleVersion.create_time:type_name -> google.protobuf.Timestamp
+	17, // 7: temporal.server.chasm.lib.scheduler.proto.v1.ScheduleVersion.config:type_name -> temporal.api.schedule.v1.Schedule
+	5,  // 8: temporal.server.chasm.lib.scheduler.proto.v1.ScheduleVersion.close_marker:type_name -> temporal.server.chasm.lib.scheduler.proto.v1.CloseMarker
+	4,  // 9: temporal.server.chasm.lib.scheduler.proto.v1.ScheduleVersion.suspend_marker:type_name -> temporal.server.chasm.lib.scheduler.proto.v1.SuspendMarker
+	19, // 10: temporal.server.chasm.lib.scheduler.proto.v1.SuspendMarker.resume_time:type_name -> google.protobuf.Timestamp
+	1,  // 11: temporal.server.chasm.lib.scheduler.proto.v1.CloseMarker.kind:type_name -> temporal.server.chasm.lib.scheduler.proto.v1.CloseKind
+	19, // 12: temporal.server.chasm.lib.scheduler.proto.v1.GeneratorState.last_processed_time:type_name -> google.protobuf.Timestamp
+	19, // 13: temporal.server.chasm.lib.scheduler.proto.v1.GeneratorState.future_action_times:type_name -> google.protobuf.Timestamp
+	19, // 14: temporal.server.chasm.lib.scheduler.proto.v1.GeneratorState.last_processed_task_time:type_name -> google.protobuf.Timestamp
+	20, // 15: temporal.server.chasm.lib.scheduler.proto.v1.InvokerState.buffered_starts:type_name -> temporal.server.api.schedule.v1.BufferedStart
+	21, // 16: temporal.server.chasm.lib.scheduler.proto.v1.InvokerState.cancel_workflows:type_name -> temporal.api.common.v1.WorkflowExecution
+	21, // 17: temporal.server.chasm.lib.scheduler.proto.v1.InvokerState.terminate_workflows:type_name -> temporal.api.common.v1.WorkflowExecution
+	19, // 18: temporal.server.chasm.lib.scheduler.proto.v1.InvokerState.last_processed_time:type_name -> google.protobuf.Timestamp
+	22, // 19: temporal.server.chasm.lib.scheduler.proto.v1.BackfillerState.backfill_request:type_name -> temporal.api.schedule.v1.BackfillRequest
+	23, // 20: temporal.server.chasm.lib.scheduler.proto.v1.BackfillerState.trigger_request:type_name -> temporal.api.schedule.v1.TriggerImmediatelyRequest
+	19, // 21: temporal.server.chasm.lib.scheduler.proto.v1.BackfillerState.last_processed_time:type_name -> google.protobuf.Timestamp
+	24, // 22: temporal.server.chasm.lib.scheduler.proto.v1.LastCompletionResult.success:type_name -> temporal.api.common.v1.Payload
+	25, // 23: temporal.server.chasm.lib.scheduler.proto.v1.LastCompletionResult.failure:type_name -> temporal.api.failure.v1.Failure
+	2,  // 24: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerMigrationState.scheduler_state:type_name -> temporal.server.chasm.lib.scheduler.proto.v1.SchedulerState
+	7,  // 25: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerMigrationState.generator_state:type_name -> temporal.server.chasm.lib.scheduler.proto.v1.GeneratorState
+	8,  // 26: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerMigrationState.invoker_state:type_name -> temporal.server.chasm.lib.scheduler.proto.v1.InvokerState
+	14, // 27: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerMigrationState.backfillers:type_name -> temporal.server.chasm.lib.scheduler.proto.v1.SchedulerMigrationState.BackfillersEntry
+	10, // 28: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerMigrationState.last_completion_result:type_name -> temporal.server.chasm.lib.scheduler.proto.v1.LastCompletionResult
+	15, // 29: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerMigrationState.search_attributes:type_name -> temporal.server.chasm.lib.scheduler.proto.v1.SchedulerMigrationState.SearchAttributesEntry
+	16, // 30: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerMigrationState.memo:type_name -> temporal.server.chasm.lib.scheduler.proto.v1.SchedulerMigrationState.MemoEntry
+	13, // 31: temporal.server.chasm.lib.scheduler.proto.v1.EventLog.events:type_name -> temporal.server.chasm.lib.scheduler.proto.v1.Event
+	19, // 32: temporal.server.chasm.lib.scheduler.proto.v1.Event.time:type_name -> google.protobuf.Timestamp
+	9,  // 33: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerMigrationState.BackfillersEntry.value:type_name -> temporal.server.chasm.lib.scheduler.proto.v1.BackfillerState
+	24, // 34: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerMigrationState.SearchAttributesEntry.value:type_name -> temporal.api.common.v1.Payload
+	24, // 35: temporal.server.chasm.lib.scheduler.proto.v1.SchedulerMigrationState.MemoEntry.value:type_name -> temporal.api.common.v1.Payload
+	36, // [36:36] is the sub-list for method output_type
+	36, // [36:36] is the sub-list for method input_type
+	36, // [36:36] is the sub-list for extension type_name
+	36, // [36:36] is the sub-list for extension extendee
+	0,  // [0:36] is the sub-list for field type_name
 }
 
 func init() { file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_init() }
@@ -1213,8 +1291,9 @@ func file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_init() {
 	file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[1].OneofWrappers = []any{
 		(*ScheduleVersion_Config)(nil),
 		(*ScheduleVersion_CloseMarker)(nil),
+		(*ScheduleVersion_SuspendMarker)(nil),
 	}
-	file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[6].OneofWrappers = []any{
+	file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_msgTypes[7].OneofWrappers = []any{
 		(*BackfillerState_BackfillRequest)(nil),
 		(*BackfillerState_TriggerRequest)(nil),
 	}
@@ -1224,7 +1303,7 @@ func file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_rawDesc), len(file_temporal_server_chasm_lib_scheduler_proto_v1_message_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   14,
+			NumMessages:   15,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
