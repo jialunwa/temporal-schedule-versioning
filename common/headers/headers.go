@@ -26,7 +26,8 @@ const (
 	PrincipalNameHeaderName        = "temporal-principal-name"
 	PrincipalAuthContextHeaderName = "temporal-principal-auth-context-bin"
 
-	ExperimentHeaderName = "temporal-experiment"
+	ExperimentHeaderName         = "temporal-experiment"
+	ScheduleVersioningHeaderName = "temporal-schedule-versioning"
 )
 
 var (
@@ -43,6 +44,7 @@ var (
 		PrincipalNameHeaderName,
 		PrincipalAuthContextHeaderName,
 		ExperimentHeaderName,
+		ScheduleVersioningHeaderName,
 	}
 
 	// principalHeaders together describe one principal, so they are always set, stripped, and propagated as a unit.
@@ -81,8 +83,11 @@ func Propagate(ctx context.Context) context.Context {
 		if outgoingHasPrincipal && slices.Contains(principalHeaders, headerName) {
 			continue
 		}
-		if incomingValue := metadata.ValueFromIncomingContext(ctx, headerName); len(incomingValue) > 0 && len(mdOutgoing.Get(headerName)) == 0 {
-			headersToAppend = append(headersToAppend, headerName, incomingValue[0])
+		if len(mdOutgoing.Get(headerName)) > 0 {
+			continue
+		}
+		for _, incomingValue := range metadata.ValueFromIncomingContext(ctx, headerName) {
+			headersToAppend = append(headersToAppend, headerName, incomingValue)
 		}
 	}
 	if len(headersToAppend) > 0 {

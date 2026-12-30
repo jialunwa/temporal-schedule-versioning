@@ -155,6 +155,15 @@ func deleteMarkerVersion(version int64) *schedulerpb.ScheduleVersion {
 	}
 }
 
+func suspendMarkerVersion(version int64, resumeTime *timestamppb.Timestamp) *schedulerpb.ScheduleVersion {
+	return &schedulerpb.ScheduleVersion{
+		Version: version,
+		Content: &schedulerpb.ScheduleVersion_SuspendMarker{
+			SuspendMarker: &schedulerpb.SuspendMarker{ResumeTime: resumeTime},
+		},
+	}
+}
+
 func requireVersions(t *testing.T, got []*schedulerpb.ScheduleVersion, want ...*schedulerpb.ScheduleVersion) {
 	t.Helper()
 	require.Len(t, got, len(want))
@@ -7918,6 +7927,77 @@ func (s *ScheduleCHASMSuite) TestVersions_OptInByUpdate() {
 	requireVersions(t, env.scheduleVersions(ctx, t, sid), configVersion(1, hourly), newestVersion(2))
 }
 
+func (s *ScheduleCHASMSuite) TestVersions_SuspendAndTurnBackOn() {
+	t := s.T()
+	env := newScheduleEnv(t, append(scheduleCommonOpts(t), testcore.WithDedicatedCluster())...)
+	ctx := chasmContextFactory(s.Context())
+	optIn, suspend := versioningContextFactory(s.Context()), suspendVersioningContextFactory(s.Context())
+	const sid = "sched-versions-suspend"
+	everyHours := func(hours time.Duration) *schedulepb.Schedule {
+		return &schedulepb.Schedule{
+			Spec:     intervalSpec(hours * noOpInterval),
+			Action:   env.startWorkflowAction(fmt.Sprintf("wf-%s-%d", sid, hours), "noop"),
+			Policies: &schedulepb.SchedulePolicies{},
+		}
+	}
+	runs := make(chan string, 100)
+	env.InjectFailpoint(
+		grpcfaults.UnaryCall.After(),
+		testcore.OnEndpoint(workflowservice.WorkflowService_StartWorkflowExecution_FullMethodName),
+	).CallWith(func(_ context.Context, result grpcfaults.Result) error {
+		if result.Err == nil {
+			runs <- scheduledByVersion(result.Request.(*workflowservice.StartWorkflowExecutionRequest).GetMemo())
+		}
+		return nil
+	})
+	requireNextRunMarked := func(version string) {
+		env.patchSchedule(ctx, t, sid, triggerPatch(enumspb.SCHEDULE_OVERLAP_POLICY_ALLOW_ALL))
+		require.Equal(t, version, s.Rcv(runs))
+	}
+
+	_, err := env.FrontendClient().CreateSchedule(suspend, &workflowservice.CreateScheduleRequest{
+		Namespace: env.Namespace().String(), ScheduleId: sid, Schedule: everyHours(1), RequestId: uuid.NewString(),
+	})
+	require.ErrorAs(t, err, new(*serviceerror.InvalidArgument))
+	env.createSchedule(optIn, t, sid, everyHours(1))
+	env.updateSchedule(ctx, t, sid, everyHours(2))
+
+	_, err = env.FrontendClient().UpdateSchedule(suspend, env.updateScheduleRequest(sid, everyHours(3)))
+	require.ErrorAs(t, err, new(*serviceerror.InvalidArgument))
+	_, err = env.FrontendClient().DeleteSchedule(suspend, &workflowservice.DeleteScheduleRequest{
+		Namespace: env.Namespace().String(), ScheduleId: sid,
+	})
+	require.ErrorAs(t, err, new(*serviceerror.InvalidArgument))
+	requireVersions(t, env.scheduleVersions(ctx, t, sid), configVersion(1, everyHours(1)), newestVersion(2))
+
+	env.updateSchedule(suspend, t, sid, everyHours(2))
+	requireVersions(t, env.scheduleVersions(ctx, t, sid),
+		configVersion(1, everyHours(1)), newestVersion(2), suspendMarkerVersion(3, nil))
+	// The next request loads the schedule from the database.
+	env.CloseShard(env.NamespaceID().String(), sid)
+	requireNextRunMarked("")
+
+	whileSuspended := []*schedulerpb.ScheduleVersion{
+		configVersion(1, everyHours(1)), configVersion(2, everyHours(2)), suspendMarkerVersion(3, nil),
+	}
+	env.updateSchedule(ctx, t, sid, everyHours(3))
+	requireVersions(t, env.scheduleVersions(ctx, t, sid), whileSuspended...)
+	env.deleteSchedule(ctx, t, sid)
+	requireVersions(t, env.scheduleVersions(ctx, t, sid), whileSuspended...)
+	env.createSchedule(ctx, t, sid, everyHours(4))
+	requireVersions(t, env.scheduleVersions(ctx, t, sid), whileSuspended...)
+
+	env.updateSchedule(optIn, t, sid, everyHours(4))
+	versions := env.scheduleVersions(ctx, t, sid)
+	require.Len(t, versions, 4)
+	marker := slices.IndexFunc(versions, func(version *schedulerpb.ScheduleVersion) bool { return version.GetVersion() == 3 })
+	resumeTime := versions[marker].GetSuspendMarker().GetResumeTime()
+	require.NotNil(t, resumeTime)
+	requireVersions(t, versions,
+		configVersion(1, everyHours(1)), configVersion(2, everyHours(2)), suspendMarkerVersion(3, resumeTime), newestVersion(4))
+	requireNextRunMarked("4")
+}
+
 func (s *ScheduleCHASMSuite) TestVersions_DescribeAndListMatchUnversioned() {
 	t := s.T()
 	env := newScheduleEnv(t, scheduleCommonOpts(t)...)
@@ -7956,7 +8036,7 @@ func (s *ScheduleCHASMSuite) TestVersions_DescribeAndListMatchUnversioned() {
 func (s *ScheduleCHASMSuite) TestVersions_ReadWithTdbg() {
 	t := s.T()
 	env := newScheduleEnv(t, scheduleCommonOpts(t)...)
-	ctx := versioningContextFactory(s.Context())
+	ctx, optIn := chasmContextFactory(s.Context()), versioningContextFactory(s.Context())
 	const sid = "sched-versions-tdbg"
 	hourly := &schedulepb.Schedule{
 		Spec:     intervalSpec(noOpInterval),
@@ -7998,12 +8078,21 @@ func (s *ScheduleCHASMSuite) TestVersions_ReadWithTdbg() {
 		return versions
 	}
 
-	env.createSchedule(ctx, t, sid, hourly)
+	env.createSchedule(optIn, t, sid, hourly)
 	env.updateSchedule(ctx, t, sid, daily)
 	requireVersions(t, shownVersions(), configVersion(1, hourly), newestVersion(2))
 
+	env.updateSchedule(suspendVersioningContextFactory(s.Context()), t, sid, daily)
+	requireVersions(t, shownVersions(), configVersion(1, hourly), newestVersion(2), suspendMarkerVersion(3, nil))
+
 	env.deleteSchedule(ctx, t, sid)
-	requireVersions(t, shownVersions(), configVersion(1, hourly), newestVersion(2), deleteMarkerVersion(3))
+	env.createSchedule(optIn, t, sid, daily)
+	env.deleteSchedule(ctx, t, sid)
+	versions := shownVersions()
+	marker := slices.IndexFunc(versions, func(version *schedulerpb.ScheduleVersion) bool { return version.GetSuspendMarker() != nil })
+	require.NotEqual(t, -1, marker)
+	requireVersions(t, versions, configVersion(1, hourly), newestVersion(2),
+		suspendMarkerVersion(3, versions[marker].GetSuspendMarker().GetResumeTime()), deleteMarkerVersion(4))
 }
 
 func (s *ScheduleCHASMSuite) TestVersions_ConcurrentUpdates() {
@@ -8170,7 +8259,10 @@ func (s *ScheduleCHASMSuite) TestVersions_LostStartReplyKeepsFirstVersion() {
 func (s *ScheduleV1Suite) TestVersioningHeaderChangesNothing() {
 	t := s.T()
 	env := newScheduleEnv(t, scheduleCommonOpts(t)...)
-	ctx := metadata.NewOutgoingContext(s.Context(), metadata.Pairs(headers.ExperimentHeaderName, "schedule-versioning"))
+	ctx := metadata.NewOutgoingContext(s.Context(), metadata.Pairs(
+		headers.ExperimentHeaderName, "schedule-versioning",
+		headers.ScheduleVersioningHeaderName, "enable",
+	))
 	const sid = "sched-versions-v1"
 	hourly := &schedulepb.Schedule{
 		Spec:   intervalSpec(noOpInterval),

@@ -3655,6 +3655,7 @@ func (wh *WorkflowHandler) ListTaskQueuePartitions(ctx context.Context, request 
 func (wh *WorkflowHandler) createScheduleCHASM(
 	ctx context.Context,
 	request *workflowservice.CreateScheduleRequest,
+	versioning schedulerpb.VersioningState,
 ) (_ *workflowservice.CreateScheduleResponse, retError error) {
 	namespaceName := namespace.Name(request.Namespace)
 	namespaceID, err := wh.namespaceRegistry.GetNamespaceID(namespaceName)
@@ -3699,7 +3700,7 @@ func (wh *WorkflowHandler) createScheduleCHASM(
 	res, err := wh.schedulerClient.CreateSchedule(ctx, &schedulerpb.CreateScheduleRequest{
 		NamespaceId:      namespaceID.String(),
 		FrontendRequest:  request,
-		EnableVersioning: wh.scheduleVersioningRequested(ctx, request.GetNamespace()),
+		EnableVersioning: versioning == schedulerpb.VERSIONING_STATE_ENABLED,
 	})
 	if err != nil {
 		// The CHASM handler returns NotFound when the key is occupied by a
@@ -3954,6 +3955,14 @@ func (wh *WorkflowHandler) CreateSchedule(
 		return nil, errSchedulesNotAllowed
 	}
 
+	versioning, err := wh.requestedScheduleVersioning(ctx, request.GetNamespace())
+	if err != nil {
+		return nil, err
+	}
+	if versioning == schedulerpb.VERSIONING_STATE_SUSPENDED {
+		return nil, errSuspendVersioningOnCreate
+	}
+
 	workflowID := scheduler.WorkflowIDPrefix + request.ScheduleId
 	// We apply this validation to both V1 and V2 schedules, even though CHASM
 	// schedules don't need the workflow ID prefix, so that we can roll back to V1 and
@@ -3987,7 +3996,7 @@ func (wh *WorkflowHandler) CreateSchedule(
 	if err := wh.validateSchedulePatchTimestamps(request.InitialPatch, namespaceName.String()); err != nil {
 		return nil, err
 	}
-	err := wh.canonicalizeScheduleSpec(request.GetSchedule(), namespaceName.String(), request.GetScheduleId())
+	err = wh.canonicalizeScheduleSpec(request.GetSchedule(), namespaceName.String(), request.GetScheduleId())
 	if err != nil {
 		return nil, err
 	}
@@ -4005,7 +4014,7 @@ func (wh *WorkflowHandler) CreateSchedule(
 	}
 
 	if useChasmScheduler {
-		return wh.createScheduleCHASM(ctx, request)
+		return wh.createScheduleCHASM(ctx, request, versioning)
 	}
 	return wh.createScheduleWorkflow(ctx, request)
 }
@@ -4040,9 +4049,21 @@ func (wh *WorkflowHandler) chasmSchedulerEnabled(ctx context.Context, namespaceN
 		wh.config.EnableCHASMSchedulerRouting(namespaceName)
 }
 
-func (wh *WorkflowHandler) scheduleVersioningRequested(ctx context.Context, namespaceName string) bool {
-	return headers.IsExperimentRequested(ctx, ScheduleVersioningExperiment) &&
-		wh.config.IsExperimentAllowed(ScheduleVersioningExperiment, namespaceName)
+func (wh *WorkflowHandler) requestedScheduleVersioning(ctx context.Context, namespaceName string) (schedulerpb.VersioningState, error) {
+	if !headers.IsExperimentRequested(ctx, ScheduleVersioningExperiment) ||
+		!wh.config.IsExperimentAllowed(ScheduleVersioningExperiment, namespaceName) {
+		return schedulerpb.VERSIONING_STATE_UNSPECIFIED, nil
+	}
+	switch headers.NewGRPCHeaderGetter(ctx).Get(headers.ScheduleVersioningHeaderName) {
+	case "":
+		return schedulerpb.VERSIONING_STATE_UNSPECIFIED, nil
+	case "enable":
+		return schedulerpb.VERSIONING_STATE_ENABLED, nil
+	case "suspend":
+		return schedulerpb.VERSIONING_STATE_SUSPENDED, nil
+	default:
+		return schedulerpb.VERSIONING_STATE_UNSPECIFIED, errInvalidScheduleVersioning
+	}
 }
 
 func (wh *WorkflowHandler) scheduleSentinelsEnabled(namespaceName string) bool {
@@ -4795,6 +4816,11 @@ func (wh *WorkflowHandler) UpdateSchedule(
 		return nil, errSchedulesNotAllowed
 	}
 
+	versioning, err := wh.requestedScheduleVersioning(ctx, request.GetNamespace())
+	if err != nil {
+		return nil, err
+	}
+
 	if len(request.GetRequestId()) > wh.config.MaxIDLengthLimit() {
 		return nil, errRequestIDTooLong
 	}
@@ -4814,7 +4840,7 @@ func (wh *WorkflowHandler) UpdateSchedule(
 	if err := wh.validateScheduleOverlapPolicies(request.Schedule, nil, namespaceName.String()); err != nil {
 		return nil, err
 	}
-	err := wh.canonicalizeScheduleSpec(request.GetSchedule(), namespaceName.String(), request.GetScheduleId())
+	err = wh.canonicalizeScheduleSpec(request.GetSchedule(), namespaceName.String(), request.GetScheduleId())
 	if err != nil {
 		return nil, err
 	}
@@ -4839,7 +4865,7 @@ func (wh *WorkflowHandler) UpdateSchedule(
 	}
 
 	if wh.chasmSchedulerEnabled(ctx, request.Namespace) {
-		res, err := wh.updateScheduleCHASM(ctx, request)
+		res, err := wh.updateScheduleCHASM(ctx, request, versioning)
 		if err == nil {
 			return res, nil
 		}
@@ -4858,6 +4884,7 @@ func (wh *WorkflowHandler) UpdateSchedule(
 func (wh *WorkflowHandler) updateScheduleCHASM(
 	ctx context.Context,
 	request *workflowservice.UpdateScheduleRequest,
+	versioning schedulerpb.VersioningState,
 ) (*workflowservice.UpdateScheduleResponse, error) {
 	namespaceName := namespace.Name(request.GetNamespace())
 	namespaceID, err := wh.namespaceRegistry.GetNamespaceID(namespaceName)
@@ -4866,9 +4893,10 @@ func (wh *WorkflowHandler) updateScheduleCHASM(
 	}
 
 	res, err := wh.schedulerClient.UpdateSchedule(ctx, &schedulerpb.UpdateScheduleRequest{
-		FrontendRequest:  request,
-		NamespaceId:      namespaceID.String(),
-		EnableVersioning: wh.scheduleVersioningRequested(ctx, request.GetNamespace()),
+		FrontendRequest:   request,
+		NamespaceId:       namespaceID.String(),
+		EnableVersioning:  versioning == schedulerpb.VERSIONING_STATE_ENABLED,
+		SuspendVersioning: versioning == schedulerpb.VERSIONING_STATE_SUSPENDED,
 	})
 	if err != nil {
 		return nil, err
@@ -5173,6 +5201,14 @@ func (wh *WorkflowHandler) DeleteSchedule(ctx context.Context, request *workflow
 
 	if !wh.config.EnableSchedules(request.Namespace) {
 		return nil, errSchedulesNotAllowed
+	}
+
+	versioning, err := wh.requestedScheduleVersioning(ctx, request.GetNamespace())
+	if err != nil {
+		return nil, err
+	}
+	if versioning != schedulerpb.VERSIONING_STATE_UNSPECIFIED {
+		return nil, errChangeVersioningOnDelete
 	}
 
 	// Always attempt deletion in both stacks. A schedule may exist in either or

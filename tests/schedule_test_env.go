@@ -49,6 +49,13 @@ var (
 	versioningContextFactory contextFactory = func(ctx context.Context) context.Context {
 		return metadata.NewOutgoingContext(ctx, metadata.Pairs(
 			headers.ExperimentHeaderName, "chasm-scheduler,schedule-versioning",
+			headers.ScheduleVersioningHeaderName, "enable",
+		))
+	}
+	suspendVersioningContextFactory contextFactory = func(ctx context.Context) context.Context {
+		return metadata.NewOutgoingContext(ctx, metadata.Pairs(
+			headers.ExperimentHeaderName, "chasm-scheduler,schedule-versioning",
+			headers.ScheduleVersioningHeaderName, "suspend",
 		))
 	}
 	v1ContextFactory contextFactory = func(ctx context.Context) context.Context {

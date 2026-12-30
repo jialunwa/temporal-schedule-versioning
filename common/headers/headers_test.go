@@ -182,6 +182,17 @@ func TestPropagate_CreateNewOutgoingContext_SomeMissing(t *testing.T) {
 	require.Empty(t, md.Get(SupportedFeaturesHeaderName))
 }
 
+func TestPropagate_KeepsEveryValue(t *testing.T) {
+	t.Parallel()
+
+	experiments := []string{"chasm-scheduler", "schedule-versioning"}
+	ctx := metadata.NewIncomingContext(context.Background(), metadata.MD{ExperimentHeaderName: experiments})
+
+	md, ok := metadata.FromOutgoingContext(Propagate(ctx))
+	require.True(t, ok)
+	require.Equal(t, experiments, md.Get(ExperimentHeaderName))
+}
+
 func TestPropagate_UpdateExistingEmptyOutgoingContext(t *testing.T) {
 	t.Parallel()
 

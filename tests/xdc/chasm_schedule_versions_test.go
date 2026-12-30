@@ -74,8 +74,12 @@ func everyHours(sid string, hours int) *schedulepb.Schedule {
 	}
 }
 
-func optInToVersioning(ctx context.Context) context.Context {
-	return metadata.AppendToOutgoingContext(ctx, headers.ExperimentHeaderName, "schedule-versioning")
+func withVersioning(ctx context.Context, value string) context.Context {
+	return metadata.AppendToOutgoingContext(ctx,
+		headers.ExperimentHeaderName, "chasm-scheduler",
+		headers.ExperimentHeaderName, "schedule-versioning",
+		headers.ScheduleVersioningHeaderName, value,
+	)
 }
 
 func (s *chasmScheduleVersionsSuite) createSchedule(ctx context.Context, cluster int, ns, sid string, hours int) {
@@ -120,7 +124,7 @@ func (s *chasmScheduleVersionsSuite) scheduleVersions(ctx context.Context, t req
 }
 
 // requireVersions waits until both clusters hold the same versions, described
-// by the hours of each past config, "newest" and "deleted".
+// by the hours of each past config, "newest", "suspended" and "deleted".
 func (s *chasmScheduleVersionsSuite) requireVersions(ctx context.Context, active int, ns, sid string, expected ...string) {
 	versions := s.scheduleVersions(ctx, s.T(), active, ns, sid)
 	var got []string
@@ -129,6 +133,8 @@ func (s *chasmScheduleVersionsSuite) requireVersions(ctx context.Context, active
 		switch {
 		case version.GetCloseMarker() != nil:
 			got = append(got, "deleted")
+		case version.GetSuspendMarker() != nil:
+			got = append(got, "suspended")
 		case version.GetConfig() != nil:
 			got = append(got, version.GetConfig().GetSpec().GetInterval()[0].GetInterval().AsDuration().String())
 		default:
@@ -147,7 +153,7 @@ func (s *chasmScheduleVersionsSuite) TestVersionsContinueAfterFailover() {
 	ns := s.createGlobalNamespace()
 	const sid = "versions-failover"
 
-	s.createSchedule(optInToVersioning(ctx), 0, ns, sid, 1)
+	s.createSchedule(withVersioning(ctx, "enable"), 0, ns, sid, 1)
 	s.updateSchedule(ctx, 0, ns, sid, 2)
 	s.requireVersions(ctx, 0, ns, sid, "1h0m0s", "newest")
 
@@ -172,6 +178,21 @@ func (s *chasmScheduleVersionsSuite) TestOptInThroughStandby() {
 	ns := s.createGlobalNamespace()
 	const sid = "versions-standby-opt-in"
 
-	s.createSchedule(optInToVersioning(ctx), 1, ns, sid, 1)
+	s.createSchedule(withVersioning(ctx, "enable"), 1, ns, sid, 1)
 	s.requireVersions(ctx, 0, ns, sid, "newest")
+}
+
+func (s *chasmScheduleVersionsSuite) TestSuspendThroughStandby() {
+	ctx, cancel := context.WithTimeout(s.T().Context(), 2*time.Minute)
+	defer cancel()
+	ns := s.createGlobalNamespace()
+	const sid = "versions-standby-suspend"
+
+	s.createSchedule(withVersioning(ctx, "enable"), 0, ns, sid, 1)
+	s.updateSchedule(withVersioning(ctx, "suspend"), 1, ns, sid, 1)
+	s.requireVersions(ctx, 0, ns, sid, "newest", "suspended")
+
+	s.failover(ns, 0, s.clusters[1].ClusterName(), 2)
+	s.updateSchedule(ctx, 1, ns, sid, 2)
+	s.requireVersions(ctx, 1, ns, sid, "1h0m0s", "suspended")
 }

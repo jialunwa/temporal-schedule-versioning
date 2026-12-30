@@ -14,6 +14,7 @@ import (
 	schedulespb "go.temporal.io/server/api/schedule/v1"
 	"go.temporal.io/server/api/visibilityservice/v1"
 	"go.temporal.io/server/chasm"
+	schedulerpb "go.temporal.io/server/chasm/lib/scheduler/gen/schedulerpb/v1"
 	dc "go.temporal.io/server/common/dynamicconfig"
 	"go.temporal.io/server/common/headers"
 	"go.temporal.io/server/common/payload"
@@ -84,31 +85,43 @@ func TestCHASMSchedulerRoutingAndCreationGates(t *testing.T) {
 	}
 }
 
-func TestScheduleVersioningRequested(t *testing.T) {
+func TestRequestedScheduleVersioning(t *testing.T) {
 	t.Parallel()
 
+	const (
+		experiment = headers.ExperimentHeaderName
+		versioning = headers.ScheduleVersioningHeaderName
+	)
 	tests := []struct {
-		name     string
-		header   string
-		allowed  []string
-		expected bool
+		name        string
+		headers     []string
+		allowed     string
+		expected    schedulerpb.VersioningState
+		expectedErr error
 	}{
-		{name: "requested and allowed", header: "schedule-versioning", allowed: []string{"schedule-versioning"}, expected: true},
-		{name: "requested with another experiment", header: "chasm-scheduler,schedule-versioning", allowed: []string{"schedule-versioning"}, expected: true},
-		{name: "every experiment requested", header: "*", allowed: []string{"schedule-versioning"}, expected: true},
-		{name: "requested but not allowed", header: "schedule-versioning", allowed: []string{"chasm-scheduler"}},
-		{name: "allowed but not requested", header: "chasm-scheduler", allowed: []string{"schedule-versioning"}},
+		{name: "enable", headers: []string{experiment, "schedule-versioning", versioning, "enable"}, allowed: "schedule-versioning", expected: schedulerpb.VERSIONING_STATE_ENABLED},
+		{name: "suspend", headers: []string{experiment, "schedule-versioning", versioning, "suspend"}, allowed: "schedule-versioning", expected: schedulerpb.VERSIONING_STATE_SUSPENDED},
+		{name: "experiment only", headers: []string{experiment, "schedule-versioning"}, allowed: "schedule-versioning"},
+		{name: "enable without the experiment", headers: []string{versioning, "enable"}, allowed: "schedule-versioning"},
+		{name: "enable with another experiment", headers: []string{experiment, "chasm-scheduler", versioning, "enable"}, allowed: "schedule-versioning"},
+		{name: "enable with two experiments", headers: []string{experiment, "chasm-scheduler,schedule-versioning", versioning, "enable"}, allowed: "schedule-versioning", expected: schedulerpb.VERSIONING_STATE_ENABLED},
+		{name: "enable with every experiment", headers: []string{experiment, "*", versioning, "enable"}, allowed: "schedule-versioning", expected: schedulerpb.VERSIONING_STATE_ENABLED},
+		{name: "every experiment only", headers: []string{experiment, "*"}, allowed: "schedule-versioning"},
+		{name: "experiment not allowed", headers: []string{experiment, "schedule-versioning", versioning, "enable"}, allowed: "chasm-scheduler"},
+		{name: "unknown value", headers: []string{experiment, "schedule-versioning", versioning, "enabled"}, allowed: "schedule-versioning", expectedErr: errInvalidScheduleVersioning},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
 			config := NewConfig(dc.NewNoopCollection(), 1)
-			config.AllowedExperiments = dc.GetTypedPropertyFnFilteredByNamespace(tc.allowed)
+			config.AllowedExperiments = dc.GetTypedPropertyFnFilteredByNamespace([]string{tc.allowed})
 			wh := &WorkflowHandler{config: config}
-			ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs(headers.ExperimentHeaderName, tc.header))
+			ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs(tc.headers...))
 
-			require.Equal(t, tc.expected, wh.scheduleVersioningRequested(ctx, "test-namespace"))
+			requested, err := wh.requestedScheduleVersioning(ctx, "test-namespace")
+			require.ErrorIs(t, err, tc.expectedErr)
+			require.Equal(t, tc.expected, requested)
 		})
 	}
 }

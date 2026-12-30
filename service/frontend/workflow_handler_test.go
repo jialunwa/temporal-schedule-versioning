@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -43,6 +44,7 @@ import (
 	taskqueuespb "go.temporal.io/server/api/taskqueue/v1"
 	tokenspb "go.temporal.io/server/api/token/v1"
 	"go.temporal.io/server/chasm/lib/nexusoperation"
+	schedulerpb "go.temporal.io/server/chasm/lib/scheduler/gen/schedulerpb/v1"
 	"go.temporal.io/server/chasm/lib/workflow"
 	"go.temporal.io/server/common"
 	"go.temporal.io/server/common/archiver"
@@ -83,6 +85,7 @@ import (
 	"go.uber.org/mock/gomock"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
@@ -7105,6 +7108,92 @@ func (s *WorkflowHandlerSuite) TestUpdateSchedule_ValidationAndErrors() {
 		s.Nil(resp)
 		s.Equal(errSchedulesNotAllowed, err)
 	})
+}
+
+type scheduleUpdateRecorder struct {
+	schedulerpb.SchedulerServiceClient
+	requests []*schedulerpb.UpdateScheduleRequest
+}
+
+func (r *scheduleUpdateRecorder) UpdateSchedule(_ context.Context, request *schedulerpb.UpdateScheduleRequest, _ ...grpc.CallOption) (*schedulerpb.UpdateScheduleResponse, error) {
+	r.requests = append(r.requests, request)
+	return &schedulerpb.UpdateScheduleResponse{}, nil
+}
+
+func (s *WorkflowHandlerSuite) TestScheduleVersioningHeader() {
+	config := s.newConfig()
+	config.EnableSchedules = dc.GetBoolPropertyFnFilteredByNamespace(true)
+	config.EnableCHASMSchedulerRouting = dc.GetBoolPropertyFnFilteredByNamespace(true)
+	config.AllowedExperiments = dc.GetTypedPropertyFnFilteredByNamespace([]string{ScheduleVersioningExperiment})
+	wh := s.getWorkflowHandler(config)
+	s.mockNamespaceCache.EXPECT().GetNamespaceID(s.testNamespace).Return(s.testNamespaceID, nil).AnyTimes()
+	s.mockSearchAttributesMapperProvider.EXPECT().GetMapper(s.testNamespace).Return(nil, nil).AnyTimes()
+
+	create := func(ctx context.Context) error {
+		_, err := wh.CreateSchedule(ctx, &workflowservice.CreateScheduleRequest{
+			Namespace: s.testNamespace.String(), ScheduleId: "test-schedule", RequestId: "test-request",
+		})
+		return err
+	}
+	update := func(ctx context.Context) error {
+		_, err := wh.UpdateSchedule(ctx, &workflowservice.UpdateScheduleRequest{
+			Namespace:  s.testNamespace.String(),
+			ScheduleId: "test-schedule",
+			Schedule: &schedulepb.Schedule{Action: &schedulepb.ScheduleAction{
+				Action: &schedulepb.ScheduleAction_StartWorkflow{StartWorkflow: &workflowpb.NewWorkflowExecutionInfo{
+					WorkflowId:   "test-workflow",
+					WorkflowType: &commonpb.WorkflowType{Name: "test-type"},
+					TaskQueue:    &taskqueuepb.TaskQueue{Name: "test-queue"},
+				}},
+			}},
+		})
+		return err
+	}
+	deleteSchedule := func(ctx context.Context) error {
+		_, err := wh.DeleteSchedule(ctx, &workflowservice.DeleteScheduleRequest{
+			Namespace: s.testNamespace.String(), ScheduleId: "test-schedule",
+		})
+		return err
+	}
+
+	experiment := []string{headers.ExperimentHeaderName, ScheduleVersioningExperiment}
+	enable := append(slices.Clone(experiment), headers.ScheduleVersioningHeaderName, "enable")
+	suspend := append(slices.Clone(experiment), headers.ScheduleVersioningHeaderName, "suspend")
+	unknown := append(slices.Clone(experiment), headers.ScheduleVersioningHeaderName, "on")
+	testCases := []struct {
+		name            string
+		call            func(context.Context) error
+		headers         []string
+		expectedErr     error
+		expectedEnable  bool
+		expectedSuspend bool
+	}{
+		{name: "create with suspend", call: create, headers: suspend, expectedErr: errSuspendVersioningOnCreate},
+		{name: "create with an unknown value", call: create, headers: unknown, expectedErr: errInvalidScheduleVersioning},
+		{name: "delete with enable", call: deleteSchedule, headers: enable, expectedErr: errChangeVersioningOnDelete},
+		{name: "delete with suspend", call: deleteSchedule, headers: suspend, expectedErr: errChangeVersioningOnDelete},
+		{name: "delete with an unknown value", call: deleteSchedule, headers: unknown, expectedErr: errInvalidScheduleVersioning},
+		{name: "update with an unknown value", call: update, headers: unknown, expectedErr: errInvalidScheduleVersioning},
+		{name: "update with suspend", call: update, headers: suspend, expectedSuspend: true},
+		{name: "update with enable", call: update, headers: enable, expectedEnable: true},
+		{name: "update with the experiment only", call: update, headers: experiment},
+	}
+	for _, tc := range testCases {
+		s.Run(tc.name, func() {
+			recorder := &scheduleUpdateRecorder{}
+			wh.schedulerClient = recorder
+			err := tc.call(metadata.NewIncomingContext(context.Background(), metadata.Pairs(tc.headers...)))
+			if tc.expectedErr != nil {
+				s.Require().ErrorIs(err, tc.expectedErr)
+				s.Empty(recorder.requests)
+				return
+			}
+			s.Require().NoError(err)
+			s.Require().Len(recorder.requests, 1)
+			s.Equal(tc.expectedEnable, recorder.requests[0].GetEnableVersioning())
+			s.Equal(tc.expectedSuspend, recorder.requests[0].GetSuspendVersioning())
+		})
+	}
 }
 
 func (s *WorkflowHandlerSuite) TestUpdateTaskQueueConfig_Validation() {
