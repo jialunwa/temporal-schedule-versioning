@@ -44,8 +44,14 @@ func isSchedulerSentinel(ctx context.Context, namespaceID, scheduleID string) (b
 	)
 }
 
-func closedRunVersions(ctx context.Context, namespaceID, scheduleID string) ([]*schedulerpb.ScheduleVersion, error) {
-	versions, err := chasm.ReadComponent(
+type versionHistory struct {
+	versioning     schedulerpb.VersioningState
+	currentVersion int64
+	versions       []*schedulerpb.ScheduleVersion
+}
+
+func readVersionHistory(ctx context.Context, namespaceID, scheduleID string) (versionHistory, error) {
+	history, err := chasm.ReadComponent(
 		ctx,
 		chasm.NewComponentRef[*Scheduler](
 			chasm.ExecutionKey{
@@ -53,18 +59,19 @@ func closedRunVersions(ctx context.Context, namespaceID, scheduleID string) ([]*
 				BusinessID:  scheduleID,
 			},
 		),
-		func(s *Scheduler, ctx chasm.Context, _ *struct{}) ([]*schedulerpb.ScheduleVersion, error) {
-			if !s.GetClosed() {
-				return nil, nil
-			}
-			return s.completeVersions(ctx), nil
+		func(s *Scheduler, ctx chasm.Context, _ *struct{}) (versionHistory, error) {
+			return versionHistory{
+				versioning:     s.GetVersioning(),
+				currentVersion: s.GetCurrentVersion(),
+				versions:       s.completeVersions(ctx),
+			}, nil
 		},
 		(*struct{})(nil),
 	)
 	if _, ok := errors.AsType[*serviceerror.NotFound](err); ok {
-		return nil, nil
+		return versionHistory{}, nil
 	}
-	return versions, err
+	return history, err
 }
 
 // closeOwnSentinel closes the sentinel at runID so the caller can retry its
@@ -97,7 +104,7 @@ func closeOwnSentinel(ctx context.Context, namespaceID, scheduleID, runID string
 func (h *handler) CreateSchedule(ctx context.Context, req *schedulerpb.CreateScheduleRequest) (resp *schedulerpb.CreateScheduleResponse, err error) {
 	defer log.CapturePanic(h.logger, &err)
 
-	history, err := closedRunVersions(ctx, req.GetNamespaceId(), req.GetFrontendRequest().GetScheduleId())
+	history, err := readVersionHistory(ctx, req.GetNamespaceId(), req.GetFrontendRequest().GetScheduleId())
 	if err != nil {
 		return nil, err
 	}

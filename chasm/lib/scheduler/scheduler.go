@@ -270,13 +270,13 @@ func CreateScheduler(
 	ctx chasm.MutableContext,
 	req *schedulerpb.CreateScheduleRequest,
 ) (*Scheduler, error) {
-	return createSchedulerWithHistory(ctx, req, nil)
+	return createSchedulerWithHistory(ctx, req, versionHistory{})
 }
 
 func createSchedulerWithHistory(
 	ctx chasm.MutableContext,
 	req *schedulerpb.CreateScheduleRequest,
-	history []*schedulerpb.ScheduleVersion,
+	history versionHistory,
 ) (*Scheduler, error) {
 	sched, err := NewScheduler(
 		ctx,
@@ -297,12 +297,16 @@ func createSchedulerWithHistory(
 	}
 	visibility.MergeCustomMemo(ctx, req.FrontendRequest.GetMemo().GetFields())
 
-	if req.GetEnableVersioning() || len(history) > 0 {
-		sched.Versioning = schedulerpb.VERSIONING_STATE_ENABLED
-		for _, version := range history {
-			sched.Versions[version.GetVersion()] = chasm.NewComponentField(ctx, &Version{ScheduleVersion: version})
-		}
-		sched.addVersion(ctx, &schedulerpb.ScheduleVersion{CreateTime: sched.Info.GetCreateTime()})
+	for _, version := range history.versions {
+		sched.Versions[version.GetVersion()] = chasm.NewComponentField(ctx, &Version{ScheduleVersion: version})
+	}
+	if history.versioning == schedulerpb.VERSIONING_STATE_SUSPENDED {
+		sched.Versioning = history.versioning
+		sched.CurrentVersion = history.currentVersion
+	}
+	if req.GetEnableVersioning() || history.versioning == schedulerpb.VERSIONING_STATE_ENABLED {
+		sched.turnVersioningOn(ctx)
+	} else {
 		sched.trimPastVersions(ctx, tweakablesFromContext(ctx).MaxPastVersions)
 	}
 
@@ -865,6 +869,7 @@ func (s *Scheduler) Delete(
 				CloseMarker: &schedulerpb.CloseMarker{Kind: schedulerpb.CLOSE_KIND_DELETE},
 			},
 		})
+		s.trimPastVersions(ctx, math.MaxInt)
 	}
 	s.Closed = true
 	return &schedulerpb.DeleteScheduleResponse{

@@ -1,6 +1,7 @@
 package scheduler_test
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -469,6 +470,164 @@ func TestHandler_CreateSchedule_ContinuesVersions(t *testing.T) {
 			}
 		})
 	}
+}
+
+func (e *schedulerTestEngine) suspendVersioning(t *testing.T, schedule *schedulepb.Schedule) {
+	t.Helper()
+	_, err := scheduler.NewTestHandler(e.logger).UpdateSchedule(e.engineCtx, suspendVersioningRequest(schedule))
+	require.NoError(t, err)
+}
+
+func (e *schedulerTestEngine) requireVersioning(t *testing.T, state schedulerpb.VersioningState, currentVersion int64) {
+	t.Helper()
+	require.NoError(t, e.readScheduler(func(s *scheduler.Scheduler, _ chasm.Context) error {
+		require.False(t, s.GetClosed())
+		require.Equal(t, state, s.GetVersioning())
+		require.Equal(t, currentVersion, s.GetCurrentVersion())
+		return nil
+	}))
+}
+
+func TestHandler_CreateSchedule_AfterSuspend(t *testing.T) {
+	t.Parallel()
+	first, second, third := scheduleWithInput(time.Hour, 1), scheduleWithInput(time.Hour, 2), scheduleWithInput(time.Hour, 3)
+	tests := []struct {
+		name                 string
+		changeWhileSuspended bool
+		closeWhenIdle        bool
+		recreateWith         *schedulepb.Schedule
+		enableVersioning     bool
+		reusesVersion        bool
+	}{
+		{name: "same config", recreateWith: second},
+		{name: "other config", recreateWith: third},
+		{name: "config changed while suspended", changeWhileSuspended: true, recreateWith: third},
+		{name: "closed when idle", closeWhenIdle: true, recreateWith: second},
+		{name: "opt-in with the same config", recreateWith: second, enableVersioning: true, reusesVersion: true},
+		{name: "opt-in with another config", recreateWith: third, enableVersioning: true},
+		{name: "opt-in that undoes a change", changeWhileSuspended: true, recreateWith: second, enableVersioning: true, reusesVersion: true},
+		{name: "opt-in that keeps a change", changeWhileSuspended: true, recreateWith: third, enableVersioning: true},
+		{name: "opt-in after closing when idle", closeWhenIdle: true, recreateWith: second, enableVersioning: true, reusesVersion: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newSchedulerTestEngine(t, first)
+			e.updateSchedule(t, first, true)
+			created := e.timeSource.Now()
+			e.updateSchedule(t, second, false)
+			e.timeSource.Advance(time.Second)
+			e.suspendVersioning(t, second)
+			suspended := e.timeSource.Now()
+			if tc.changeWhileSuspended {
+				e.updateSchedule(t, third, false)
+			}
+			e.timeSource.Advance(time.Second)
+			if tc.closeWhenIdle {
+				require.NoError(t, e.updateScheduler(func(s *scheduler.Scheduler, ctx chasm.MutableContext) error {
+					return newIdleHandler(time.Minute).Execute(ctx, s, chasm.TaskAttributes{}, &schedulerpb.SchedulerIdleTask{})
+				}))
+			} else {
+				require.NoError(t, e.deleteSchedule())
+			}
+			e.timeSource.Advance(time.Second)
+			recreated := e.timeSource.Now()
+
+			expected := []*schedulerpb.ScheduleVersion{
+				configVersion(1, created, first),
+				configVersion(2, created, second),
+				suspendMarker(3, suspended),
+			}
+			state, current := schedulerpb.VERSIONING_STATE_SUSPENDED, int64(2)
+			if tc.enableVersioning {
+				state = schedulerpb.VERSIONING_STATE_ENABLED
+				expected[2] = resumedSuspendMarker(3, suspended, recreated)
+				if tc.reusesVersion {
+					expected[1] = newestVersion(2, created)
+				} else {
+					expected = append(expected, newestVersion(4, recreated))
+					current = 4
+				}
+			}
+			for range 2 {
+				require.NoError(t, e.createSchedule("create-again", tc.recreateWith, tc.enableVersioning))
+				e.requireVersions(t, expected...)
+				e.requireVersioning(t, state, current)
+			}
+		})
+	}
+}
+
+func TestHandler_CreateSchedule_TrimsAfterSuspend(t *testing.T) {
+	t.Parallel()
+	const versions = 13
+	live, other := scheduleWithInput(time.Hour, versions), scheduleWithInput(time.Hour, versions+1)
+	tests := []struct {
+		name             string
+		recreateWith     *schedulepb.Schedule
+		enableVersioning bool
+		oldest, newest   int64
+	}{
+		{"stays suspended", live, false, 4, 14},
+		{"opt-in with the same config", live, true, 3, 14},
+		{"opt-in with another config", other, true, 5, 15},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newSchedulerTestEngine(t, scheduleWithInput(time.Hour, 1))
+			for i := range versions {
+				e.updateSchedule(t, scheduleWithInput(time.Hour, i+1), i == 0)
+			}
+			e.suspendVersioning(t, live)
+			require.NoError(t, e.deleteSchedule())
+			require.NoError(t, e.createSchedule("create-again", tc.recreateWith, tc.enableVersioning))
+
+			var expected []int64
+			for number := tc.oldest; number <= tc.newest; number++ {
+				expected = append(expected, number)
+			}
+			require.NoError(t, e.readScheduler(func(s *scheduler.Scheduler, _ chasm.Context) error {
+				require.Equal(t, expected, versionNumbers(s))
+				return nil
+			}))
+		})
+	}
+}
+
+type deleteBeforeStartEngine struct {
+	chasm.Engine
+	deleteSchedule func() error
+}
+
+func (e deleteBeforeStartEngine) StartExecution(
+	ctx context.Context,
+	ref chasm.ComponentRef,
+	startFn func(chasm.MutableContext) (chasm.RootComponent, error),
+	opts ...chasm.TransitionOption,
+) (chasm.StartExecutionResult, error) {
+	if err := e.deleteSchedule(); err != nil {
+		return chasm.StartExecutionResult{}, err
+	}
+	return e.Engine.StartExecution(ctx, ref, startFn, opts...)
+}
+
+func TestHandler_CreateSchedule_KeepsVersionsWhenDeletedMeanwhile(t *testing.T) {
+	t.Parallel()
+	e := newSchedulerTestEngine(t, defaultSchedule())
+	e.updateSchedule(t, defaultSchedule(), true)
+	now := e.timeSource.Now()
+
+	engineCtx := e.engineCtx
+	e.engineCtx = chasm.NewEngineContext(engineCtx, deleteBeforeStartEngine{
+		Engine: e.engine,
+		deleteSchedule: func() error {
+			e.engineCtx = engineCtx
+			return e.deleteSchedule()
+		},
+	})
+	require.NoError(t, e.createSchedule("create-again", scheduleForVersions(), false))
+	e.requireVersions(t, configVersion(1, now, defaultSchedule()), newestVersion(2, now))
 }
 
 func TestHandler_CreateSchedule_KeepsVersionsOfOpenSchedule(t *testing.T) {

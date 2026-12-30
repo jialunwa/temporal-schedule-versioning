@@ -63,8 +63,8 @@ message SchedulerState {
   VersioningState versioning = 14;
 
   // Number of the version that holds the schedule's config, or of the close marker
-  // once the schedule is deleted. While versioning is suspended, the config can be
-  // newer than this version. Zero if versioning was never on.
+  // if deleting the schedule added one. While versioning is suspended, the config
+  // can be newer than this version. Zero if versioning was never on.
   int64 current_version = 15;
 }
 

@@ -1835,8 +1835,18 @@ func TestVersions_TurnBackOnRejectsConfigChange(t *testing.T) {
 	require.Equal(t, versions, env.versionNodeTransitions())
 }
 
-func TestVersions_SuspendAppliesOnlySizeLimit(t *testing.T) {
+func TestVersions_MarkerAppliesOnlySizeLimit(t *testing.T) {
 	t.Parallel()
+	markers := map[string]func(*scheduler.Scheduler, chasm.MutableContext) error{
+		"suspend": func(s *scheduler.Scheduler, ctx chasm.MutableContext) error {
+			_, err := s.Update(ctx, suspendVersioningRequest(s.GetSchedule()))
+			return err
+		},
+		"delete": func(s *scheduler.Scheduler, ctx chasm.MutableContext) error {
+			_, err := s.Delete(ctx, &schedulerpb.DeleteScheduleRequest{})
+			return err
+		},
+	}
 	tests := []struct {
 		name     string
 		spare    int
@@ -1846,27 +1856,25 @@ func TestVersions_SuspendAppliesOnlySizeLimit(t *testing.T) {
 		{"at the limit", 0, []int64{1, 2, 3, 4}},
 		{"just over the limit", -1, []int64{2, 3, 4}},
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			env := newTestEnv(t, withSchedule(scheduleWithInput(time.Hour, 1000)))
-			env.turnVersioningOn()
-			versionSize := proto.Size(configVersion(1, env.TimeSource.Now(), scheduleWithInput(time.Hour, 1000)))
-			for i := range 2 {
-				env.updateSchedule(scheduleWithInput(time.Hour+time.Duration(i+1)*time.Minute, 1000), false)
-			}
-			tweakables := scheduler.DefaultTweakables
-			tweakables.MaxPastVersions = 0
-			tweakables.MaxPastVersionsBytes = 2*versionSize + tc.spare
+	for marker, addMarker := range markers {
+		for _, tc := range tests {
+			t.Run(marker+" "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				env := newTestEnv(t, withSchedule(scheduleWithInput(time.Hour, 1000)))
+				env.turnVersioningOn()
+				versionSize := proto.Size(configVersion(1, env.TimeSource.Now(), scheduleWithInput(time.Hour, 1000)))
+				for i := range 2 {
+					env.updateSchedule(scheduleWithInput(time.Hour+time.Duration(i+1)*time.Minute, 1000), false)
+				}
+				tweakables := scheduler.DefaultTweakables
+				tweakables.MaxPastVersions = 0
+				tweakables.MaxPastVersionsBytes = 2*versionSize + tc.spare
 
-			_, err := env.Scheduler.Update(
-				scheduler.ContextWithTweakables(env.MutableContext(), tweakables),
-				suspendVersioningRequest(env.Scheduler.GetSchedule()),
-			)
-			require.NoError(t, err)
-			require.NoError(t, env.CloseTransaction())
-			require.Equal(t, tc.expected, versionNumbers(env.Scheduler))
-		})
+				require.NoError(t, addMarker(env.Scheduler, scheduler.ContextWithTweakables(env.MutableContext(), tweakables)))
+				require.NoError(t, env.CloseTransaction())
+				require.Equal(t, tc.expected, versionNumbers(env.Scheduler))
+			})
+		}
 	}
 }
 

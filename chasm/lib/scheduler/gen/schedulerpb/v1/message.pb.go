@@ -188,8 +188,8 @@ type SchedulerState struct {
 	// Whether changes to the schedule's config are kept as versions.
 	Versioning VersioningState `protobuf:"varint,14,opt,name=versioning,proto3,enum=temporal.server.chasm.lib.scheduler.proto.v1.VersioningState" json:"versioning,omitempty"`
 	// Number of the version that holds the schedule's config, or of the close marker
-	// once the schedule is deleted. While versioning is suspended, the config can be
-	// newer than this version. Zero if versioning was never on.
+	// if deleting the schedule added one. While versioning is suspended, the config
+	// can be newer than this version. Zero if versioning was never on.
 	CurrentVersion int64 `protobuf:"varint,15,opt,name=current_version,json=currentVersion,proto3" json:"current_version,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
